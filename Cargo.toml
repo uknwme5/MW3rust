@@ -1,0 +1,25 @@
+[package]
+name = "mw3rust"
+version = "1.0.0"
+edition = "2021"
+authors = ["uknwme5", "@dumxib"]
+description = "MW3rust - lightweight 3D tactical FPS inspired by Modern Warfare 3 in pure Rust"
+license = "MIT"
+repository = "https://github.com/uknwme5/MW3rust"
+readme = "README.md"
+
+[lib]
+name = "mw3rust"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "mw3rust-sim"
+path = "src/bin/desktop.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+debug = false
+panic = "abort"
+codegen-units = 1

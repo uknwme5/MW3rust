@@ -1,0 +1,9 @@
+/target/
+/build/
+/dist/*.apk
+/dist/*.idsig
+*.keystore
+*.keystore.pass
+*.swp
+*~
+.DS_Store
