@@ -341,6 +341,18 @@ impl AudioPlayer {
         }
     }
 
+    pub fn set_settings(&self, settings: crate::config::AudioSettings) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.set_settings(settings);
+        }
+    }
+
+    pub fn set_ambient_enabled(&self, enabled: bool) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.set_ambient_enabled(enabled);
+        }
+    }
+
     pub fn pause(&self, paused: bool) {
         unsafe {
             let state = if paused { SL_PLAYSTATE_PAUSED } else { SL_PLAYSTATE_PLAYING };

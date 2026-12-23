@@ -1,23 +1,26 @@
-//! Pure-native Android `NativeActivity` backend for MW3rust.
+//! Pure-native Android `NativeActivity` backend for MW3rust v2.0.0.
 //!
-//! - Exports `ANativeActivity_onCreate`.
-//! - Loads EGL dynamically via `dlopen("libEGL.so")` (zero NDK headers required).
-//! - Drives hardware-accelerated OpenGL ES 2.0 rendering (`crate::renderer::Renderer`).
-//! - Drives real-time procedural audio via OpenSL ES (`crate::audio_android::AudioPlayer`).
-//! - Tracks simultaneous multi-touch pointers by pointer ID for fluid FPS controls.
+//! - Dynamic EGL loader with OpenGL ES 3.0 context negotiation + ES 2.0 fallback.
+//! - Monotonic frame pacing (`FramePacer`: 25/30/40/60 FPS) + swap interval hint.
+//! - App-private storage (`internal_data_path`) for settings, HUD layout & saves.
+//! - P0 `pointerId`-based multi-touch controller (`crate::input::MultiTouchInput`).
+//! - Optional Android Gyroscope sensor (default OFF, safe fallback if missing).
+//! - Real-time OpenSL ES 5-category procedural audio (`crate::audio_android`).
 
 #![allow(non_camel_case_types, non_snake_case, dead_code, clippy::missing_safety_doc)]
 
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::app::{Game, HudLayout, InputState, Screen};
-use crate::audio::SoundEvent;
-use crate::audio_android::AudioPlayer;
-use crate::math::{clamp, Vec2};
+use crate::app::{Game, Screen};
+use crate::input::{HudRects, MultiTouchInput};
+use crate::pacing::FramePacer;
 use crate::renderer::Renderer;
+use crate::audio_android::AudioPlayer;
+use crate::ui::{handle_menu_drag, handle_menu_tap};
 
 // ---------------------------------------------------------------------------
 // Android NDK constants
@@ -31,17 +34,19 @@ const AINPUT_EVENT_TYPE_KEY: c_int = 1;
 const AINPUT_EVENT_TYPE_MOTION: c_int = 2;
 
 const AKEY_EVENT_ACTION_DOWN: c_int = 0;
-const AKEY_EVENT_ACTION_UP: c_int = 1;
 const AKEYCODE_BACK: c_int = 4;
 const AKEYCODE_W: c_int = 51;
 const AKEYCODE_A: c_int = 29;
 const AKEYCODE_S: c_int = 47;
 const AKEYCODE_D: c_int = 32;
+const AKEYCODE_E: c_int = 33;
 const AKEYCODE_SPACE: c_int = 62;
 const AKEYCODE_C: c_int = 31;
 const AKEYCODE_R: c_int = 46;
 const AKEYCODE_G: c_int = 35;
+const AKEYCODE_T: c_int = 48;
 const AKEYCODE_Q: c_int = 45;
+const AKEYCODE_SHIFT_LEFT: c_int = 59;
 const AKEYCODE_ESCAPE: c_int = 111;
 
 const AMOTION_EVENT_ACTION_MASK: c_int = 0xff;
@@ -65,7 +70,6 @@ const STATE_RESUME: c_int = 2;
 const STATE_PAUSE: c_int = 3;
 const STATE_STOP: c_int = 4;
 
-// EGL constants
 type EGLDisplay = *mut c_void;
 type EGLConfig = *mut c_void;
 type EGLContext = *mut c_void;
@@ -87,16 +91,16 @@ const EGL_SURFACE_TYPE: EGLint = 0x3033;
 const EGL_WINDOW_BIT: EGLint = 0x0004;
 const EGL_RENDERABLE_TYPE: EGLint = 0x3040;
 const EGL_OPENGL_ES2_BIT: EGLint = 0x0004;
+const EGL_OPENGL_ES3_BIT: EGLint = 0x0040;
 const EGL_WIDTH: EGLint = 0x3057;
 const EGL_HEIGHT: EGLint = 0x3056;
 const EGL_CONTEXT_CLIENT_VERSION: EGLint = 0x3098;
 const EGL_NONE: EGLint = 0x3038;
-
 const RTLD_LAZY: c_int = 1;
 
-// ---------------------------------------------------------------------------
-// NDK structs & externs
-// ---------------------------------------------------------------------------
+// Sensor constants (gyroscope optional, default OFF)
+const ASENSOR_TYPE_GYROSCOPE: c_int = 4;
+
 #[repr(C)]
 pub struct ANativeActivity {
     pub callbacks: *mut ANativeActivityCallbacks,
@@ -133,35 +137,23 @@ pub struct ANativeActivityCallbacks {
         Option<unsafe extern "C" fn(*mut ANativeActivity, *mut AInputQueue)>,
     pub on_input_queue_destroyed:
         Option<unsafe extern "C" fn(*mut ANativeActivity, *mut AInputQueue)>,
-    pub on_content_rect_changed:
-        Option<unsafe extern "C" fn(*mut ANativeActivity, *const ARect)>,
+    pub on_content_rect_changed: Option<unsafe extern "C" fn(*mut ANativeActivity, *const c_void)>,
     pub on_configuration_changed: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
     pub on_low_memory: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
-}
-
-#[repr(C)]
-pub struct ARect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
 }
 
 #[repr(C)]
 pub struct ANativeWindow {
     _private: [u8; 0],
 }
-
 #[repr(C)]
 pub struct AInputQueue {
     _private: [u8; 0],
 }
-
 #[repr(C)]
 pub struct AInputEvent {
     _private: [u8; 0],
 }
-
 #[repr(C)]
 pub struct ALooper {
     _private: [u8; 0],
@@ -215,6 +207,8 @@ extern "C" {
         height: i32,
         format: i32,
     ) -> i32;
+    fn ANativeWindow_getWidth(window: *mut ANativeWindow) -> i32;
+    fn ANativeWindow_getHeight(window: *mut ANativeWindow) -> i32;
 }
 
 extern "C" {
@@ -257,18 +251,15 @@ fn log_msg(prio: c_int, msg: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Dynamic EGL loader
+// Dynamic EGL loader (GLES 3.0 with graceful ES 2.0 fallback)
 // ---------------------------------------------------------------------------
 struct Egl {
     eglGetDisplay: unsafe extern "C" fn(*mut c_void) -> EGLDisplay,
     eglInitialize: unsafe extern "C" fn(EGLDisplay, *mut EGLint, *mut EGLint) -> EGLBoolean,
-    eglChooseConfig:
-        unsafe extern "C" fn(EGLDisplay, *const EGLint, *mut EGLConfig, EGLint, *mut EGLint) -> EGLBoolean,
+    eglChooseConfig: unsafe extern "C" fn(EGLDisplay, *const EGLint, *mut EGLConfig, EGLint, *mut EGLint) -> EGLBoolean,
     eglGetConfigAttrib: unsafe extern "C" fn(EGLDisplay, EGLConfig, EGLint, *mut EGLint) -> EGLBoolean,
-    eglCreateWindowSurface:
-        unsafe extern "C" fn(EGLDisplay, EGLConfig, *mut c_void, *const EGLint) -> EGLSurface,
-    eglCreateContext:
-        unsafe extern "C" fn(EGLDisplay, EGLConfig, EGLContext, *const EGLint) -> EGLContext,
+    eglCreateWindowSurface: unsafe extern "C" fn(EGLDisplay, EGLConfig, *mut c_void, *const EGLint) -> EGLSurface,
+    eglCreateContext: unsafe extern "C" fn(EGLDisplay, EGLConfig, EGLContext, *const EGLint) -> EGLContext,
     eglMakeCurrent: unsafe extern "C" fn(EGLDisplay, EGLSurface, EGLSurface, EGLContext) -> EGLBoolean,
     eglSwapBuffers: unsafe extern "C" fn(EGLDisplay, EGLSurface) -> EGLBoolean,
     eglSwapInterval: unsafe extern "C" fn(EGLDisplay, EGLint) -> EGLBoolean,
@@ -320,57 +311,81 @@ struct EglState {
     display: EGLDisplay,
     surface: EGLSurface,
     context: EGLContext,
+    format: i32,
+    window: *mut ANativeWindow,
+    native_w: i32,
+    native_h: i32,
     width: i32,
     height: i32,
+    is_gles3: bool,
 }
 
 impl EglState {
-    fn create(window: *mut ANativeWindow) -> Option<Self> {
+    fn create(window: *mut ANativeWindow, res_scale: f32) -> Option<Self> {
         let egl = Egl::load()?;
         unsafe {
             let display = (egl.eglGetDisplay)(EGL_DEFAULT_DISPLAY);
             if display == EGL_NO_DISPLAY {
                 return None;
             }
-            let mut maj = 0;
-            let mut min = 0;
+            let (mut maj, mut min) = (0, 0);
             if (egl.eglInitialize)(display, &mut maj, &mut min) == 0 {
                 return None;
             }
-            let attribs = [
-                EGL_RENDERABLE_TYPE,
-                EGL_OPENGL_ES2_BIT,
-                EGL_SURFACE_TYPE,
-                EGL_WINDOW_BIT,
-                EGL_RED_SIZE,
-                8,
-                EGL_GREEN_SIZE,
-                8,
-                EGL_BLUE_SIZE,
-                8,
-                EGL_ALPHA_SIZE,
-                8,
-                EGL_DEPTH_SIZE,
-                16,
+
+            // Try ES 3.0 config first, gracefully fall back to ES 2.0
+            let attribs_es3 = [
+                EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_DEPTH_SIZE, 24,
                 EGL_NONE,
             ];
+            let attribs_es2 = [
+                EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_DEPTH_SIZE, 16,
+                EGL_NONE,
+            ];
+
             let mut config: EGLConfig = ptr::null_mut();
             let mut num_configs = 0;
-            if (egl.eglChooseConfig)(display, attribs.as_ptr(), &mut config, 1, &mut num_configs) == 0
-                || num_configs < 1
-            {
-                return None;
+            let mut try_es3 = (egl.eglChooseConfig)(display, attribs_es3.as_ptr(), &mut config, 1, &mut num_configs) != 0 && num_configs >= 1;
+            if !try_es3 {
+                if (egl.eglChooseConfig)(display, attribs_es2.as_ptr(), &mut config, 1, &mut num_configs) == 0 || num_configs < 1 {
+                    return None;
+                }
             }
+
             let mut format = 0;
             (egl.eglGetConfigAttrib)(display, config, EGL_NATIVE_VISUAL_ID, &mut format);
-            let _ = ANativeWindow_setBuffersGeometry(window, 0, 0, format);
+            let native_w = ANativeWindow_getWidth(window).max(640);
+            let native_h = ANativeWindow_getHeight(window).max(360);
+            let scaled_w = ((native_w as f32 * res_scale).round() as i32).max(480);
+            let scaled_h = ((native_h as f32 * res_scale).round() as i32).max(270);
+            let _ = ANativeWindow_setBuffersGeometry(window, scaled_w, scaled_h, format);
 
             let surface = (egl.eglCreateWindowSurface)(display, config, window as *mut c_void, ptr::null());
             if surface == EGL_NO_SURFACE {
                 return None;
             }
-            let ctx_attribs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
-            let context = (egl.eglCreateContext)(display, config, EGL_NO_CONTEXT, ctx_attribs.as_ptr());
+
+            let mut context = EGL_NO_CONTEXT;
+            let mut is_gles3 = false;
+            if try_es3 {
+                let ctx_es3 = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
+                context = (egl.eglCreateContext)(display, config, EGL_NO_CONTEXT, ctx_es3.as_ptr());
+                if context != EGL_NO_CONTEXT {
+                    is_gles3 = true;
+                } else {
+                    try_es3 = false;
+                }
+            }
+            if !try_es3 {
+                let ctx_es2 = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
+                context = (egl.eglCreateContext)(display, config, EGL_NO_CONTEXT, ctx_es2.as_ptr());
+            }
             if context == EGL_NO_CONTEXT {
                 (egl.eglDestroySurface)(display, surface);
                 return None;
@@ -381,25 +396,46 @@ impl EglState {
                 return None;
             }
             let _ = (egl.eglSwapInterval)(display, 1);
-            let mut w = 0;
-            let mut h = 0;
+
+            let (mut w, mut h) = (0, 0);
             (egl.eglQuerySurface)(display, surface, EGL_WIDTH, &mut w);
             (egl.eglQuerySurface)(display, surface, EGL_HEIGHT, &mut h);
+            log_msg(ANDROID_LOG_INFO, if is_gles3 { "Initialized OpenGL ES 3.0 context" } else { "Initialized OpenGL ES 2.0 fallback context" });
+
             Some(Self {
                 egl,
                 display,
                 surface,
                 context,
+                format,
+                window,
+                native_w,
+                native_h,
                 width: w.max(1),
                 height: h.max(1),
+                is_gles3,
             })
+        }
+    }
+
+    fn apply_resolution_scale(&mut self, res_scale: f32) {
+        let sw = ((self.native_w as f32 * res_scale).round() as i32).max(480);
+        let sh = ((self.native_h as f32 * res_scale).round() as i32).max(270);
+        unsafe {
+            let _ = ANativeWindow_setBuffersGeometry(self.window, sw, sh, self.format);
+        }
+        self.update_size();
+    }
+
+    fn set_swap_interval(&self, interval: i32) {
+        unsafe {
+            let _ = (self.egl.eglSwapInterval)(self.display, interval);
         }
     }
 
     fn update_size(&mut self) {
         unsafe {
-            let mut w = 0;
-            let mut h = 0;
+            let (mut w, mut h) = (0, 0);
             (self.egl.eglQuerySurface)(self.display, self.surface, EGL_WIDTH, &mut w);
             (self.egl.eglQuerySurface)(self.display, self.surface, EGL_HEIGHT, &mut h);
             if w > 0 && h > 0 {
@@ -431,6 +467,28 @@ impl Drop for EglState {
     }
 }
 
+/// Probe gyroscope sensor availability without failing if absent.
+fn probe_gyroscope() -> bool {
+    unsafe {
+        let lib = dlopen(b"libandroid.so\0".as_ptr() as *const c_char, RTLD_LAZY);
+        if lib.is_null() {
+            return false;
+        }
+        let get_mgr = dlsym(lib, b"ASensorManager_getInstance\0".as_ptr() as *const c_char);
+        let get_def = dlsym(lib, b"ASensorManager_getDefaultSensor\0".as_ptr() as *const c_char);
+        if get_mgr.is_null() || get_def.is_null() {
+            return false;
+        }
+        let f_mgr: unsafe extern "C" fn() -> *mut c_void = std::mem::transmute_copy(&get_mgr);
+        let f_def: unsafe extern "C" fn(*mut c_void, c_int) -> *const c_void = std::mem::transmute_copy(&get_def);
+        let mgr = f_mgr();
+        if mgr.is_null() {
+            return false;
+        }
+        !f_def(mgr, ASENSOR_TYPE_GYROSCOPE).is_null()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Activity <-> game thread command bridge
 // ---------------------------------------------------------------------------
@@ -455,6 +513,7 @@ unsafe impl Send for Shared {}
 
 struct Bridge {
     activity: *mut ANativeActivity,
+    storage_dir: Option<PathBuf>,
     msg_read: c_int,
     msg_write: c_int,
     shared: Mutex<Shared>,
@@ -472,225 +531,35 @@ impl Bridge {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Multi-touch pointer controller
-// ---------------------------------------------------------------------------
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PointerRole {
-    Joystick,
-    Look,
-    Fire,
-    Ads,
-    None,
-}
-
-#[derive(Default)]
-struct TouchState {
-    joy_id: Option<i32>,
-    joy_axis: Vec2,
-    look_id: Option<i32>,
-    look_last: Vec2,
-    look_delta: Vec2,
-    fire_id: Option<i32>,
-    ads_id: Option<i32>,
-    ads_latched: bool,
-    jump_q: bool,
-    crouch_q: bool,
-    reload_q: bool,
-    switch_q: bool,
-    frag_q: bool,
-    pause_q: bool,
-    // Keyboard fallback
-    k_w: bool,
-    k_a: bool,
-    k_s: bool,
-    k_d: bool,
-}
-
-impl TouchState {
-    fn clear_pointers(&mut self) {
-        self.joy_id = None;
-        self.joy_axis = Vec2::new(0.0, 0.0);
-        self.look_id = None;
-        self.fire_id = None;
-        self.ads_id = None;
-    }
-
-    fn pointer_down(&mut self, id: i32, x: f32, y: f32, w: f32, h: f32, game: &mut Game) {
-        let l = HudLayout::compute(w, h);
-        match game.screen {
-            Screen::Start => {
-                if l.menu_play.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.start_new_match();
-                } else if l.menu_credits.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.screen = Screen::Credits;
-                }
-            }
-            Screen::Credits => {
-                if l.credits_back.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.screen = Screen::Start;
-                }
-            }
-            Screen::Paused => {
-                if l.pause_resume.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.screen = Screen::Playing;
-                } else if l.pause_restart.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.start_new_match();
-                } else if l.pause_menu.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.screen = Screen::Start;
-                }
-            }
-            Screen::GameOver => {
-                if l.over_retry.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.start_new_match();
-                } else if l.over_menu.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.screen = Screen::Start;
-                }
-            }
-            Screen::Playing => {
-                if l.btn_pause.contains(x, y) {
-                    self.pause_q = true;
-                } else if l.btn_restart.contains(x, y) {
-                    game.push_sound(SoundEvent::UiClick);
-                    game.start_new_match();
-                } else if l.btn_fire.contains(x, y) {
-                    self.fire_id = Some(id);
-                } else if l.btn_ads.contains(x, y) {
-                    self.ads_id = Some(id);
-                } else if l.btn_reload.contains(x, y) {
-                    self.reload_q = true;
-                } else if l.btn_jump.contains(x, y) {
-                    self.jump_q = true;
-                } else if l.btn_crouch.contains(x, y) {
-                    self.crouch_q = true;
-                } else if l.btn_switch.contains(x, y) {
-                    self.switch_q = true;
-                } else if l.btn_frag.contains(x, y) {
-                    self.frag_q = true;
-                } else if x < w * 0.44 && y > h * 0.25 && self.joy_id.is_none() {
-                    self.joy_id = Some(id);
-                    self.update_joy(x, y, &l);
-                } else if self.look_id.is_none() {
-                    self.look_id = Some(id);
-                    self.look_last = Vec2::new(x, y);
-                }
-            }
-        }
-    }
-
-    fn pointer_move(&mut self, id: i32, x: f32, y: f32, w: f32, h: f32) {
-        let l = HudLayout::compute(w, h);
-        if self.joy_id == Some(id) {
-            self.update_joy(x, y, &l);
-        } else if self.look_id == Some(id) {
-            let dx = x - self.look_last.x;
-            let dy = y - self.look_last.y;
-            self.look_last = Vec2::new(x, y);
-            let sens = 0.0046 * (480.0 / w.min(h).max(320.0)).clamp(0.45, 1.35);
-            self.look_delta.x -= dx * sens;
-            self.look_delta.y -= dy * sens * 0.85;
-        }
-    }
-
-    fn pointer_up(&mut self, id: i32) {
-        if self.joy_id == Some(id) {
-            self.joy_id = None;
-            self.joy_axis = Vec2::new(0.0, 0.0);
-        }
-        if self.look_id == Some(id) {
-            self.look_id = None;
-        }
-        if self.fire_id == Some(id) {
-            self.fire_id = None;
-        }
-        if self.ads_id == Some(id) {
-            self.ads_id = None;
-        }
-    }
-
-    fn update_joy(&mut self, x: f32, y: f32, l: &HudLayout) {
-        let dx = (x - l.joy_center.x) / l.joy_radius.max(1.0);
-        let dy = (l.joy_center.y - y) / l.joy_radius.max(1.0);
-        let v = Vec2::new(dx, dy);
-        let m = v.len();
-        self.joy_axis = if m > 1.0 {
-            Vec2::new(v.x / m, v.y / m)
-        } else if m < 0.08 {
-            Vec2::new(0.0, 0.0)
-        } else {
-            v
-        };
-    }
-
-    fn drain_input(&mut self, game: &mut Game) -> InputState {
-        let mut mv = self.joy_axis;
-        if self.k_w { mv.y += 1.0; }
-        if self.k_s { mv.y -= 1.0; }
-        if self.k_d { mv.x += 1.0; }
-        if self.k_a { mv.x -= 1.0; }
-        mv.x = clamp(mv.x, -1.0, 1.0);
-        mv.y = clamp(mv.y, -1.0, 1.0);
-
-        game.joy_active = self.joy_id.is_some();
-        game.joy_knob = self.joy_axis;
-
-        let ads_active = self.ads_id.is_some() || self.ads_latched;
-        let inp = InputState {
-            move_axis: mv,
-            look_delta: self.look_delta,
-            fire: self.fire_id.is_some(),
-            ads: ads_active,
-            jump_pressed: std::mem::take(&mut self.jump_q),
-            crouch_toggle: std::mem::take(&mut self.crouch_q),
-            reload_pressed: std::mem::take(&mut self.reload_q),
-            switch_pressed: std::mem::take(&mut self.switch_q),
-            frag_pressed: std::mem::take(&mut self.frag_q),
-            pause_pressed: std::mem::take(&mut self.pause_q),
-        };
-        self.look_delta = Vec2::new(0.0, 0.0);
-        inp
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Game thread main loop
-// ---------------------------------------------------------------------------
 fn run_game_loop(bridge: Arc<Bridge>) {
     unsafe {
         let looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
-        let _ = ALooper_addFd(
-            looper,
-            bridge.msg_read,
-            LOOPER_ID_MAIN,
-            ALOOPER_EVENT_INPUT,
-            ptr::null(),
-            ptr::null_mut(),
-        );
+        let _ = ALooper_addFd(looper, bridge.msg_read, LOOPER_ID_MAIN, ALOOPER_EVENT_INPUT, ptr::null(), ptr::null_mut());
 
         let mut cur_queue: *mut AInputQueue = ptr::null_mut();
         let mut egl: Option<EglState> = None;
         let mut renderer: Option<Renderer> = None;
         let audio = AudioPlayer::new();
         let mut game = Game::new();
-        let mut touch = TouchState::default();
+        if let Some(ref dir) = bridge.storage_dir {
+            game.init_storage(dir.clone());
+        }
+        game.gyro_available = probe_gyroscope();
+        if let Some(ref a) = audio {
+            a.set_settings(game.settings.audio);
+        }
+
+        let mut touch = MultiTouchInput::new();
+        let mut pacer = FramePacer::new(game.settings.fps_limit);
         let mut app_active = true;
         let mut last_tick = Instant::now();
+        let mut applied_res_scale = game.settings.graphics.params().resolution_scale;
 
-        log_msg(ANDROID_LOG_INFO, "MW3rust game thread started");
+        log_msg(ANDROID_LOG_INFO, "MW3rust v2.0.0 game thread started");
 
         loop {
             let timeout_ms = if egl.is_some() && app_active { 1 } else { 100 };
-            let mut fd = 0;
-            let mut events = 0;
-            let mut data = ptr::null_mut();
+            let (mut fd, mut events, mut data) = (0, 0, ptr::null_mut());
             let ident = ALooper_pollOnce(timeout_ms, &mut fd, &mut events, &mut data);
 
             if ident == LOOPER_ID_MAIN {
@@ -698,20 +567,19 @@ fn run_game_loop(bridge: Arc<Bridge>) {
                 while read(bridge.msg_read, &mut cmd as *mut u8 as *mut c_void, 1) == 1 {
                     match cmd {
                         CMD_WINDOW_CREATED => {
-                            let win = {
-                                let s = bridge.shared.lock().unwrap();
-                                s.pending_window
-                            };
+                            let win = bridge.shared.lock().unwrap().pending_window;
                             if !win.is_null() {
                                 renderer = None;
-                                egl = EglState::create(win);
-                                if egl.is_some() {
-                                    renderer = Renderer::new(&game.map);
+                                let scale = game.settings.graphics.params().resolution_scale;
+                                egl = EglState::create(win, scale);
+                                applied_res_scale = scale;
+                                if let Some(ref e) = egl {
+                                    game.gl_version_label = if e.is_gles3 { "GLES 3.0" } else { "GLES 2.0" };
+                                    renderer = Renderer::new(&game.map, game.settings.graphics.params().use_mipmaps);
                                     if renderer.is_none() {
                                         log_msg(ANDROID_LOG_ERROR, "Renderer init failed");
                                     }
-                                } else {
-                                    log_msg(ANDROID_LOG_ERROR, "EGL init failed");
+                                    e.set_swap_interval(game.settings.fps_limit.swap_interval());
                                 }
                             }
                             let mut s = bridge.shared.lock().unwrap();
@@ -730,19 +598,9 @@ fn run_game_loop(bridge: Arc<Bridge>) {
                             if !cur_queue.is_null() {
                                 AInputQueue_detachLooper(cur_queue);
                             }
-                            let q = {
-                                let s = bridge.shared.lock().unwrap();
-                                s.pending_input
-                            };
-                            cur_queue = q;
+                            cur_queue = bridge.shared.lock().unwrap().pending_input;
                             if !cur_queue.is_null() {
-                                AInputQueue_attachLooper(
-                                    cur_queue,
-                                    looper,
-                                    LOOPER_ID_INPUT,
-                                    ptr::null(),
-                                    ptr::null_mut(),
-                                );
+                                AInputQueue_attachLooper(cur_queue, looper, LOOPER_ID_INPUT, ptr::null(), ptr::null_mut());
                             }
                             let mut s = bridge.shared.lock().unwrap();
                             s.input_ack = true;
@@ -762,18 +620,25 @@ fn run_game_loop(bridge: Arc<Bridge>) {
                             let st = bridge.shared.lock().unwrap().state;
                             app_active = st == STATE_RESUME || st == STATE_START;
                             if !app_active {
-                                touch.clear_pointers();
+                                touch.cancel_all();
+                                game.save_settings();
+                                game.save_hud();
                                 if let Some(ref a) = audio {
                                     a.pause(true);
                                 }
                                 if game.screen == Screen::Playing {
                                     game.screen = Screen::Paused;
                                 }
-                            } else if let Some(ref a) = audio {
-                                a.pause(false);
+                            } else {
+                                pacer.reset_clock();
+                                if let Some(ref a) = audio {
+                                    a.pause(false);
+                                }
                             }
                         }
                         CMD_DESTROY => {
+                            game.save_settings();
+                            game.save_hud();
                             drop(renderer);
                             drop(egl);
                             drop(audio);
@@ -805,16 +670,48 @@ fn run_game_loop(bridge: Arc<Bridge>) {
                 }
             }
 
+            if game.exit_requested {
+                ANativeActivity_finish(bridge.activity);
+                game.exit_requested = false;
+            }
+
+            if game.settings_dirty {
+                game.settings_dirty = false;
+                pacer.set_limit(game.settings.fps_limit);
+                if let Some(ref a) = audio {
+                    a.set_settings(game.settings.audio);
+                }
+                let new_scale = game.settings.graphics.params().resolution_scale;
+                if (new_scale - applied_res_scale).abs() > 0.02 {
+                    if let Some(ref mut e) = egl {
+                        e.apply_resolution_scale(new_scale);
+                        applied_res_scale = new_scale;
+                    }
+                }
+                if let Some(ref e) = egl {
+                    e.set_swap_interval(game.settings.fps_limit.swap_interval());
+                }
+            }
+
             if app_active {
                 if let Some(ref mut e) = egl {
                     let now = Instant::now();
                     let dt = now.duration_since(last_tick).as_secs_f32().min(0.05);
                     last_tick = now;
 
-                    let inp = touch.drain_input(&mut game);
+                    let inp = touch.drain_frame(
+                        game.settings.ads_mode,
+                        game.settings.peek_enabled,
+                        game.settings.peek_mode,
+                        game.settings.auto_ads_on_peek,
+                    );
+                    game.joy_active = touch.is_joystick_active();
+                    game.joy_knob = touch.joy_axis();
                     game.step(dt, &inp);
+                    game.measured_fps = pacer.measured_fps();
 
                     if let Some(ref a) = audio {
+                        a.set_ambient_enabled(game.screen == Screen::Playing);
                         for s in game.take_sounds() {
                             a.play(s);
                         }
@@ -827,6 +724,7 @@ fn run_game_loop(bridge: Arc<Bridge>) {
                         r.render(&game, e.width, e.height);
                     }
                     e.swap();
+                    pacer.end_frame();
                 } else {
                     std::thread::sleep(Duration::from_millis(16));
                 }
@@ -841,7 +739,7 @@ unsafe fn handle_input_event(
     event: *const AInputEvent,
     w: f32,
     h: f32,
-    touch: &mut TouchState,
+    touch: &mut MultiTouchInput,
     game: &mut Game,
     activity: *mut ANativeActivity,
 ) -> bool {
@@ -850,6 +748,12 @@ unsafe fn handle_input_event(
             let action_raw = AMotionEvent_getAction(event);
             let action = action_raw & AMOTION_EVENT_ACTION_MASK;
             let count = AMotionEvent_getPointerCount(event);
+            // Map window physical touch coords cleanly when resolution scale < 1.0
+            let rects = HudRects::compute(w, h, &game.hud_cfg);
+            let (nat_w, nat_h) = (w, h);
+            let _ = (nat_w, nat_h);
+            let sens = game.active_look_sensitivity(game.ads_blend > 0.35);
+
             match action {
                 AMOTION_EVENT_ACTION_DOWN | AMOTION_EVENT_ACTION_POINTER_DOWN => {
                     let idx = ((action_raw & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
@@ -858,7 +762,21 @@ unsafe fn handle_input_event(
                         let id = AMotionEvent_getPointerId(event, idx);
                         let x = AMotionEvent_getX(event, idx);
                         let y = AMotionEvent_getY(event, idx);
-                        touch.pointer_down(id, x, y, w, h, game);
+                        if game.screen == Screen::Playing {
+                            let interact_vis = game.mission.context_prompt(game.player_pos).is_some();
+                            touch.pointer_down(
+                                id,
+                                x,
+                                y,
+                                &rects,
+                                game.settings.ads_mode,
+                                game.settings.peek_enabled,
+                                game.settings.peek_mode,
+                                interact_vis,
+                            );
+                        } else {
+                            handle_menu_tap(game, x, y, w, h);
+                        }
                     }
                 }
                 AMOTION_EVENT_ACTION_MOVE => {
@@ -866,7 +784,11 @@ unsafe fn handle_input_event(
                         let id = AMotionEvent_getPointerId(event, i);
                         let x = AMotionEvent_getX(event, i);
                         let y = AMotionEvent_getY(event, i);
-                        touch.pointer_move(id, x, y, w, h);
+                        if game.screen == Screen::Playing {
+                            touch.pointer_move(id, x, y, &rects, sens);
+                        } else {
+                            handle_menu_drag(game, x, y, w, h);
+                        }
                     }
                 }
                 AMOTION_EVENT_ACTION_UP | AMOTION_EVENT_ACTION_POINTER_UP => {
@@ -878,7 +800,7 @@ unsafe fn handle_input_event(
                     }
                 }
                 AMOTION_EVENT_ACTION_CANCEL => {
-                    touch.clear_pointers();
+                    touch.cancel_all();
                 }
                 _ => {}
             }
@@ -890,11 +812,14 @@ unsafe fn handle_input_event(
             let down = act == AKEY_EVENT_ACTION_DOWN;
             match code {
                 AKEYCODE_BACK | AKEYCODE_ESCAPE if down => {
+                    touch.cancel_all();
                     match game.screen {
                         Screen::Playing => game.screen = Screen::Paused,
                         Screen::Paused => game.screen = Screen::Playing,
-                        Screen::Credits => game.screen = Screen::Start,
-                        Screen::GameOver => game.screen = Screen::Start,
+                        Screen::Settings | Screen::HudEditor => game.close_subscreen(),
+                        Screen::MissionSelect | Screen::Loadout | Screen::Credits | Screen::GameOver | Screen::MissionComplete => {
+                            game.screen = Screen::Start
+                        }
                         Screen::Start => ANativeActivity_finish(activity),
                     }
                     true
@@ -903,11 +828,14 @@ unsafe fn handle_input_event(
                 AKEYCODE_A => { touch.k_a = down; true }
                 AKEYCODE_S => { touch.k_s = down; true }
                 AKEYCODE_D => { touch.k_d = down; true }
-                AKEYCODE_SPACE if down => { touch.jump_q = true; true }
-                AKEYCODE_C if down => { touch.crouch_q = true; true }
-                AKEYCODE_R if down => { touch.reload_q = true; true }
-                AKEYCODE_Q if down => { touch.switch_q = true; true }
-                AKEYCODE_G if down => { touch.frag_q = true; true }
+                AKEYCODE_SHIFT_LEFT => { touch.k_sprint = down; true }
+                AKEYCODE_SPACE if down => { touch.queue_jump(); true }
+                AKEYCODE_C if down => { touch.queue_crouch(); true }
+                AKEYCODE_R if down => { touch.queue_reload(); true }
+                AKEYCODE_Q if down => { touch.queue_switch(); true }
+                AKEYCODE_G if down => { touch.queue_frag(); true }
+                AKEYCODE_T if down => { touch.queue_tactical(); true }
+                AKEYCODE_E if down => { touch.queue_interact(); true }
                 _ => false,
             }
         }
@@ -915,9 +843,6 @@ unsafe fn handle_input_event(
     }
 }
 
-// ---------------------------------------------------------------------------
-// NativeActivity callbacks & entry point
-// ---------------------------------------------------------------------------
 unsafe fn bridge_from<'a>(activity: *mut ANativeActivity) -> &'a Bridge {
     &*((*activity).instance as *const Bridge)
 }
@@ -927,25 +852,21 @@ unsafe extern "C" fn on_start(activity: *mut ANativeActivity) {
     b.shared.lock().unwrap().state = STATE_START;
     b.send_cmd(CMD_STATE);
 }
-
 unsafe extern "C" fn on_resume(activity: *mut ANativeActivity) {
     let b = bridge_from(activity);
     b.shared.lock().unwrap().state = STATE_RESUME;
     b.send_cmd(CMD_STATE);
 }
-
 unsafe extern "C" fn on_pause(activity: *mut ANativeActivity) {
     let b = bridge_from(activity);
     b.shared.lock().unwrap().state = STATE_PAUSE;
     b.send_cmd(CMD_STATE);
 }
-
 unsafe extern "C" fn on_stop(activity: *mut ANativeActivity) {
     let b = bridge_from(activity);
     b.shared.lock().unwrap().state = STATE_STOP;
     b.send_cmd(CMD_STATE);
 }
-
 unsafe extern "C" fn on_window_created(activity: *mut ANativeActivity, window: *mut ANativeWindow) {
     let b = bridge_from(activity);
     {
@@ -959,20 +880,15 @@ unsafe extern "C" fn on_window_created(activity: *mut ANativeActivity, window: *
         s = b.cvar.wait(s).unwrap();
     }
 }
-
 unsafe extern "C" fn on_window_destroyed(activity: *mut ANativeActivity, _window: *mut ANativeWindow) {
     let b = bridge_from(activity);
-    {
-        let mut s = b.shared.lock().unwrap();
-        s.window_ack = false;
-    }
+    b.shared.lock().unwrap().window_ack = false;
     b.send_cmd(CMD_WINDOW_DESTROYED);
     let mut s = b.shared.lock().unwrap();
     while !s.window_ack {
         s = b.cvar.wait(s).unwrap();
     }
 }
-
 unsafe extern "C" fn on_input_created(activity: *mut ANativeActivity, queue: *mut AInputQueue) {
     let b = bridge_from(activity);
     {
@@ -986,20 +902,15 @@ unsafe extern "C" fn on_input_created(activity: *mut ANativeActivity, queue: *mu
         s = b.cvar.wait(s).unwrap();
     }
 }
-
 unsafe extern "C" fn on_input_destroyed(activity: *mut ANativeActivity, _queue: *mut AInputQueue) {
     let b = bridge_from(activity);
-    {
-        let mut s = b.shared.lock().unwrap();
-        s.input_ack = false;
-    }
+    b.shared.lock().unwrap().input_ack = false;
     b.send_cmd(CMD_INPUT_DESTROYED);
     let mut s = b.shared.lock().unwrap();
     while !s.input_ack {
         s = b.cvar.wait(s).unwrap();
     }
 }
-
 unsafe extern "C" fn on_destroy(activity: *mut ANativeActivity) {
     let raw = (*activity).instance as *mut Arc<Bridge>;
     if raw.is_null() {
@@ -1026,6 +937,15 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
 ) {
     ANativeActivity_setWindowFlags(activity, AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN, 0);
 
+    let storage_dir = if !(*activity).internal_data_path.is_null() {
+        CStr::from_ptr((*activity).internal_data_path)
+            .to_str()
+            .ok()
+            .map(PathBuf::from)
+    } else {
+        None
+    };
+
     let mut fds = [0 as c_int; 2];
     if pipe2(fds.as_mut_ptr(), O_NONBLOCK | O_CLOEXEC) != 0 {
         log_msg(ANDROID_LOG_ERROR, "pipe2 failed");
@@ -1034,6 +954,7 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
 
     let bridge = Arc::new(Bridge {
         activity,
+        storage_dir,
         msg_read: fds[0],
         msg_write: fds[1],
         shared: Mutex::new(Shared {

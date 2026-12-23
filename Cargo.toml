@@ -1,6 +1,6 @@
 [package]
 name = "mw3rust"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 authors = ["uknwme5", "@dumxib"]
 description = "MW3rust - lightweight 3D tactical FPS inspired by Modern Warfare 3 in pure Rust"

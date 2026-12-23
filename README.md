@@ -1,113 +1,58 @@
-# MW3rust
+# MW3rust v2.0.0 — OPERATION BROKEN IRON
 
-A lightweight, playable 3D tactical FPS inspired by **Call of Duty: Modern Warfare 3**, written in **pure zero-dependency Rust** with hardware-accelerated **OpenGL ES 2.0** (dynamically loaded at runtime via `dlopen`) and real-time **OpenSL ES** procedural audio.
+A lightweight, story-driven 3D tactical FPS inspired by **Modern Warfare 3 (2011)** campaign pacing and **Modern Warfare (2019)** material atmosphere, written in **pure zero-dependency Rust** with hardware-accelerated **OpenGL ES 3.0 / 2.0** (dynamically loaded at runtime via `dlopen`) and real-time 5-category **OpenSL ES** procedural audio.
 
-No Bevy, no heavy engine bloat, no external textures or audio files — all 3D geometry, PBR-inspired textures, HUD icons, launcher icons, and sound effects are generated procedurally in code for fast compilation, tiny APK size, and smooth Android ARM64 performance.
+No Bevy, no external crates, no bulky runtime bloat — all 3D geometry (rounded human soldiers, gloved viewmodels, armored vehicles, props), 128×128 albedo + tangent-space normal maps, tactical glass HUD icons, and layered sound effects are generated procedurally in pure Rust.
 
 ## Credits
-
-- Created for **@dumxib**
+- **@dumxib**
 - Built with Rust + Android `NativeActivity`
 
-## Features
+## What's New in v2.0.0
 
-### Urban Compound Arena (`COMPOUND 07`)
-- Central **multi-room tactical house** with interior dividers, windows, doorways, and parapet roof.
-- **Destructible wooden doors** (damaged by bullets, shattered by explosions).
-- **Marked breachable wall panels** (amber hazard borders + stenciled X — blast open new flanking routes with RPGs or Frag grenades!).
-- **Concrete Jersey barriers** and perimeter walls that completely stop bullets.
-- **Wooden crates** that allow bullet penetration with reduced damage.
-- Steel oil drums, corner guard structures, and tactical alleyways on all four sides.
+### Four-Zone Story Campaign: `OPERATION BROKEN IRON`
+1. **Zone 1 — Insertion Alley**: Armored military truck insertion, concrete Jersey barriers, ruined urban canyon, patrol outpost, `OVERLORD` radio briefing.
+2. **Zone 2 — Market Courtyard**: Bombed street, burnt vehicle hulls, sandbag emplacements, stepped elevated observation deck, and a **real navigable east flanking alley** with a breachable shortcut.
+3. **Zone 3 — Safehouse Breach**: Multi-room interior with locked breachable wooden entrance (`0.35x` slow-mo breach sequence that modifies real geometry & collision), cracked plaster walls, furniture, tactical lights, and interactable **Intel Terminal**.
+4. **Zone 4 — Extraction Point**: Destroyed urban street, ambush encounter, **green extraction smoke flare**, proximity completion, and stats/rating screen (`S`/`A`/`B`/`C`, `@dumxib`).
 
-### Weapons & Ballistics
-1. **M4A1 ACR** — Automatic assault rifle (30/150), crisp ADS zoom, recoil kick, wood penetration.
-2. **M870 Breacher** — Pump-action shotgun (8/32), 8-pellet spread, animated pump slide, close-range enemy knockback.
-3. **RPG-7** — Rocket launcher (1/4) with gravity arc, smoke trail, dynamic explosion lighting, blast radius falloff, and structural breaching.
-4. **Frag Grenade** — Arc trajectory, wall/ground bouncing, fuse timer, blast radius destruction (refilled each wave).
+### P0 Multi-Touch Controls & Customizable HUD Editor
+- Tracked strictly by Android **`pointerId`** (never `pointerIndex`).
+- **Same-finger FIRE + camera drag**: holding FIRE fires continuously while dragging that same finger rotates yaw & pitch smoothly.
+- Zero global touch lock: simultaneously move, fire+drag, ADS, reload, jump, crouch, slide, lean left/right, throw frag/smoke, switch weapons, sprint, trigger UAV killstreak, and interact.
+- **Settings → Customize HUD**: drag, scale, adjust opacity, toggle visibility, Save/Load/Reset Default (persisted atomically in app-private storage).
 
-Ballistics simulation includes:
-- Real **bullet gravity** drop over distance.
-- **Wood/door/breach-panel penetration** retaining reduced damage (`0.52x–0.65x`).
-- **Concrete & metal stopping** bullets with impact dust/sparks.
-- **Headshot multiplier** (`1.8x`) and visible tracers.
+### Weapon Arsenal & Combat Feedback
+- **M4A1 Carbine** (automatic, balanced carbine with holographic optic)
+- **ACR 6.8** (automatic, low-recoil precision rifle with armored red-dot)
+- **M870 Breacher** (pump-action tactical shotgun, 8 pellets, animated pump slide)
+- **RPG-7 Launcher** (explosive breaching rocket with gravity arc & smoke trail)
+- **Frag Grenade** & **Tactical Smoke Canister**
+- Gravity drop, range damage falloff, cover penetration (Wood/Door/BreachPanel/Plaster vs Concrete/Metal stopping), shell casing ejection, persistent bullet decals, 4.0s health regeneration delay, low-health vignette + heartbeat, damage direction indicator, white/red hitmarkers, headshot badge + audio ping, and 3-kill **UAV** radar sweep killstreak.
 
-### Enemy AI & Wave Combat
-- Tactical AI FSM with **Patrol**, **SeekCover**, **Flank**, **Engage**, and **Reload** states.
-- Line-of-sight checks respecting live doors and newly breached walls.
-- Wave-based escalation with progressive health/ammo/frag resupply.
-- Enemy muzzle flashes, incoming tracers, hit-flash reactions, and distance-attenuated enemy gunfire.
+### Complete Menus & Persistent Versioned Settings
+- **Main Menu**: Campaign, Continue Mission, Mission Select, Loadout, Settings, Customize HUD, Credits, Exit.
+- **Settings** (accessible from Main Menu & Pause Menu):
+  - **FPS Limit**: `25`, `30`, `40`, `60` FPS (monotonic `clock_nanosleep` frame pacer + swap interval hint)
+  - **Graphics Preset**: `Low`, `Medium`, `High` (resolution scaling, mipmaps, specular, particle/decal caps, draw distance, filmic tone mapping)
+  - **Audio**: Master, Gun/SFX, Hitmarker, Environment, Radio
+  - **Sensitivity**: Free Look, Hip-Fire, ADS, Red-Dot, Iron Sight, Tactical Scope
+  - **Controls**: ADS (`Hold`/`Tap`), Peek & Fire (`Enable`/`Disable`, `Hold`/`Tap`, `Auto-ADS on peek`), optional Gyroscope (default `OFF`)
+- Versioned atomic saves (`settings.cfg`, `hud_layout.cfg`, `campaign.sav`) with v1→v2 migration and backup recovery.
 
-### Procedural Audio (OpenSL ES, 22.05 kHz Mono)
-- Synthesized gunshots (rifle, shotgun boom + pump rack, RPG whoosh)
-- Explosions with sub-bass sweep and debris crackle
-- Reload clicks, footsteps, iconic double-tick hitmarker, kill confirm chime
-- Wood splinter breaks, grenade pin/bounce, wave start horn, player hurt, UI clicks
-
-### Minimalist MW3-Inspired HUD & Screens
-- Dynamic crosshair that expands on movement/recoil and shrinks during ADS
-- Hitmarker `X` (white hit / red kill)
-- Health bar + pulsing red damage vignette
-- Weapon name, ammo counter, frag count, reload progress bar
-- Wave counter, hostiles remaining, score, fading killfeed
-- Pause & Restart touch buttons
-- **Start screen** (with live orbiting 3D arena camera), **Gameplay HUD**, **Pause menu**, **Game Over stats**, and **Credits screen (`@dumxib`)**
-
-## Controls
-
-### Android Touch (Multi-Touch)
-- **Left virtual joystick**: Move / strafe
-- **Right screen drag**: FPS camera aim
-- **FIRE**: Shoot (hold for auto on ACR)
-- **ADS**: Aim Down Sights (zoom + tight spread)
-- **RLD**: Reload
-- **JMP**: Jump
-- **CRCH**: Toggle crouch
-- **SWP**: Cycle weapon (`ACR` → `M870` → `RPG-7`)
-- **FRG**: Throw Frag grenade
-- **Pause (`||`) / Restart (`R`)**: Top-right buttons
-
-### Desktop / Keyboard
-- `W` / `A` / `S` / `D`: Move
-- `Space`: Jump · `C`: Crouch · `R`: Reload · `Q`: Switch weapon · `G`: Throw Frag · `Esc`: Pause
-- Note: Core game simulation exposes unified `InputState` (`move_axis`, `look_delta`, `fire`, `ads`, etc.) and includes a headless smoke runner (`cargo run --bin mw3rust-sim`).
-
-## Build & Test Instructions
-
-### Requirements
-- Rust toolchain with `aarch64-linux-android` target
-- `aapt2`, `apksigner`, `keytool`, `readelf`, `python3`
-- Android SDK platform jar (`android.jar`, API 35)
-- Signing keystore (`~/.android/mw3rust.keystore` + password file)
-
-### 1. Check & Test Core Logic
+## Build & Test
 ```bash
 cargo check --all-targets
 cargo test --lib
-```
-Runs unit tests verifying bullet gravity, concrete stopping, wood penetration damage reduction, door & breachable panel destruction, rocket blast falloff, wave spawning, weapons, and procedural audio rendering.
-
-### 2. Build Signed Android ARM64 Release APK
-```bash
-chmod +x scripts/build_apk.sh
 ./scripts/build_apk.sh
 ```
-Output: `dist/MW3rust-v1.0.0.apk` (16 KB page-aligned for Android 15+, signed with PKCS12 keystore).
+Output: `dist/MW3rust-v2.0.0.apk` (ARM64 `arm64-v8a`, 16 KB page-aligned for Android 15+, signed with PKCS12 keystore).
 
-### Release Profile (`Cargo.toml`)
-```toml
-[profile.release]
-opt-level = "z"
-lto = true
-strip = true
-debug = false
-panic = "abort"
-codegen-units = 1
-```
-
-## Architecture Note
-
-The prompt originally suggested `macroquad` (preferred), `three-d`, or `wgpu`. Because this Termux build host does not include the Android NDK, Gradle, `d8`/`dx`, or GLES dev headers needed to cross-compile those crates into an APK (and installing them would consume several GB of limited storage), **MW3rust** uses a pure zero-dependency Rust `NativeActivity` engine with dynamically loaded OpenGL ES 2.0 (`dlopen("libGLESv2.so")` / `libEGL.so`) and OpenSL ES audio. This keeps compilation fast, dependencies at zero, and the final signed APK at ~0.53 MB (557,587 bytes).
+## Documentation
+- [V2_UPGRADE_PLAN.md](V2_UPGRADE_PLAN.md)
+- [V2_CHANGELOG.md](V2_CHANGELOG.md)
+- [V2_TEST_REPORT.md](V2_TEST_REPORT.md)
+- [V2_KNOWN_ISSUES.md](V2_KNOWN_ISSUES.md)
 
 ## License
-
 MIT License — see [LICENSE](LICENSE).
