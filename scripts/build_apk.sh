@@ -6,8 +6,8 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION_NAME="2.0.1"
-VERSION_CODE="3"
+VERSION_NAME="2.0.2"
+VERSION_CODE="4"
 ANDROID_JAR="${ANDROID_JAR:-$HOME/.cache/android-sdk/platform-35/android-35/android.jar}"
 KEYSTORE="${MW3_KEYSTORE:-$HOME/.android/mw3rust.keystore}"
 KEY_ALIAS="${MW3_KEY_ALIAS:-mw3rust}"

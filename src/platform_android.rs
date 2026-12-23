@@ -872,44 +872,24 @@ unsafe extern "C" fn on_window_created(activity: *mut ANativeActivity, window: *
     {
         let mut s = b.shared.lock().unwrap();
         s.pending_window = window;
-        s.window_ack = false;
     }
     b.send_cmd(CMD_WINDOW_CREATED);
-    let mut s = b.shared.lock().unwrap();
-    while !s.window_ack {
-        s = b.cvar.wait(s).unwrap();
-    }
 }
 unsafe extern "C" fn on_window_destroyed(activity: *mut ANativeActivity, _window: *mut ANativeWindow) {
     let b = bridge_from(activity);
-    b.shared.lock().unwrap().window_ack = false;
     b.send_cmd(CMD_WINDOW_DESTROYED);
-    let mut s = b.shared.lock().unwrap();
-    while !s.window_ack {
-        s = b.cvar.wait(s).unwrap();
-    }
 }
 unsafe extern "C" fn on_input_created(activity: *mut ANativeActivity, queue: *mut AInputQueue) {
     let b = bridge_from(activity);
     {
         let mut s = b.shared.lock().unwrap();
         s.pending_input = queue;
-        s.input_ack = false;
     }
     b.send_cmd(CMD_INPUT_CREATED);
-    let mut s = b.shared.lock().unwrap();
-    while !s.input_ack {
-        s = b.cvar.wait(s).unwrap();
-    }
 }
 unsafe extern "C" fn on_input_destroyed(activity: *mut ANativeActivity, _queue: *mut AInputQueue) {
     let b = bridge_from(activity);
-    b.shared.lock().unwrap().input_ack = false;
     b.send_cmd(CMD_INPUT_DESTROYED);
-    let mut s = b.shared.lock().unwrap();
-    while !s.input_ack {
-        s = b.cvar.wait(s).unwrap();
-    }
 }
 unsafe extern "C" fn on_destroy(activity: *mut ANativeActivity) {
     let raw = (*activity).instance as *mut Arc<Bridge>;
@@ -919,13 +899,11 @@ unsafe extern "C" fn on_destroy(activity: *mut ANativeActivity) {
     let b = (*raw).clone();
     b.shared.lock().unwrap().destroy_requested = true;
     b.send_cmd(CMD_DESTROY);
-    let mut s = b.shared.lock().unwrap();
-    while !s.destroyed_ack {
-        s = b.cvar.wait(s).unwrap();
-    }
+    // Do not block NativeActivity destroy waiting on the game thread.  The
+    // thread acknowledges cleanup over the pipe, and the Arc will be released
+    // naturally after it exits.
     let _ = close(b.msg_read);
     let _ = close(b.msg_write);
-    drop(Box::from_raw(raw));
     (*activity).instance = ptr::null_mut();
 }
 
