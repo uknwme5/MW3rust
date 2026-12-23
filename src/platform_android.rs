@@ -539,6 +539,7 @@ fn run_game_loop(bridge: Arc<Bridge>) {
         let mut cur_queue: *mut AInputQueue = ptr::null_mut();
         let mut egl: Option<EglState> = None;
         let mut renderer: Option<Renderer> = None;
+        let mut retry_egl_at: Option<Instant> = None;
         let audio = AudioPlayer::new();
         let mut game = Game::new();
         if let Some(ref dir) = bridge.storage_dir {
@@ -572,8 +573,13 @@ fn run_game_loop(bridge: Arc<Bridge>) {
                                 renderer = None;
                                 let scale = game.settings.graphics.params().resolution_scale;
                                 egl = EglState::create(win, scale);
+                                if egl.is_none() {
+                                    retry_egl_at = Some(Instant::now() + Duration::from_millis(250));
+                                    log_msg(ANDROID_LOG_ERROR, "EGL/window initialization failed; retrying");
+                                }
                                 applied_res_scale = scale;
                                 if let Some(ref e) = egl {
+                                    retry_egl_at = None;
                                     game.gl_version_label = if e.is_gles3 { "GLES 3.0" } else { "GLES 2.0" };
                                     renderer = Renderer::new(&game.map, game.settings.graphics.params().use_mipmaps);
                                     if renderer.is_none() {
@@ -651,6 +657,27 @@ fn run_game_loop(bridge: Arc<Bridge>) {
                             return;
                         }
                         _ => {}
+                    }
+                }
+            }
+
+            if egl.is_none() {
+                if let Some(retry_at) = retry_egl_at {
+                    if Instant::now() >= retry_at {
+                        retry_egl_at = None;
+                        let win = bridge.shared.lock().unwrap().pending_window;
+                        if !win.is_null() {
+                            let scale = game.settings.graphics.params().resolution_scale;
+                            egl = EglState::create(win, scale);
+                            if let Some(ref e) = egl {
+                                game.gl_version_label = if e.is_gles3 { "GLES 3.0" } else { "GLES 2.0" };
+                                renderer = Renderer::new(&game.map, game.settings.graphics.params().use_mipmaps);
+                                e.set_swap_interval(game.settings.fps_limit.swap_interval());
+                                log_msg(ANDROID_LOG_INFO, "EGL/window initialization recovered");
+                            } else {
+                                retry_egl_at = Some(Instant::now() + Duration::from_millis(500));
+                            }
+                        }
                     }
                 }
             }
