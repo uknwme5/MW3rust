@@ -1,4 +1,4 @@
-# MW3rust v2.0.0 — OPERATION BROKEN IRON
+# MW3rust v2.0.4 — OPERATION BROKEN IRON
 
 A lightweight, story-driven 3D tactical FPS inspired by **Modern Warfare 3 (2011)** campaign pacing and **Modern Warfare (2019)** material atmosphere, written in **pure zero-dependency Rust** with hardware-accelerated **OpenGL ES 3.0 / 2.0** (dynamically loaded at runtime via `dlopen`) and real-time 5-category **OpenSL ES** procedural audio.
 
@@ -7,6 +7,12 @@ No Bevy, no external crates, no bulky runtime bloat — all 3D geometry (rounded
 ## Credits
 - **@dumxib**
 - Built with Rust + Android `NativeActivity`
+
+## What's New in v2.0.4
+- Fixed the PowerVR / strict-GLES **black screen root cause**: all shared uniforms/varyings now carry explicit matching `mediump` precision in both vertex and fragment stages (`uUnlit` previously failed `glLinkProgram` on PowerVR GE8300).
+- Verified full renderer initialization and Start/Playing/Paused draws against the device's GLES 3.2 driver with zero GL errors in both ES 3.0 and ES 2.0 contexts.
+- Hardened `NativeActivity` lifecycle: old EGL state is dropped before replacement, `Arc<Bridge>` reclaim is correct, pipe fds stay open until the game thread exits, window/input changes are reconciled by generation with serialized input attach/detach, and `onDestroy` cleans up with a bounded wait.
+- Added resize handling, touch coordinate scaling for `resolution_scale < 1.0`, renderer retry + visible fallback clear, detailed EGL/GL logcat diagnostics, and a panic hook.
 
 ## What's New in v2.0.0
 
@@ -46,7 +52,7 @@ cargo check --all-targets
 cargo test --lib
 ./scripts/build_apk.sh
 ```
-Output: `dist/MW3rust-v2.0.0.apk` (ARM64 `arm64-v8a`, 16 KB page-aligned for Android 15+, signed with PKCS12 keystore).
+Output: `dist/MW3rust-v2.0.4.apk` (ARM64 `arm64-v8a`, 16 KB page-aligned for Android 15+, signed with PKCS12 keystore).
 
 ## Documentation
 - [V2_UPGRADE_PLAN.md](V2_UPGRADE_PLAN.md)

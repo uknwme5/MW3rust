@@ -1,4 +1,23 @@
-# MW3rust v2.0.0 — Changelog
+# MW3rust v2.0 — Changelog
+
+## v2.0.4 (2026-12-24) — Black-Screen Root-Cause Fix & Lifecycle Hardening
+
+### Fixed
+- **Root cause of the black screen on PowerVR GE8300 / strict GLES drivers**: `VS_3D` declared shared uniforms `uCamPos` / `uUnlit` and all varyings without explicit precision, while `FS_3D` used `precision mediump float;`. Vertex default float precision is `highp`; fragment is `mediump`, so `glLinkProgram` failed with `Variable uUnlit has unmatched precision qualifier in different shaders`. `Renderer::new` returned `None` and the game loop swapped an unrendered black buffer forever (invisible Start-screen taps could also hit Exit/Back).
+  - Fixed by declaring `mediump` explicitly on every shared uniform and varying in both stages (`VS_3D`/`FS_3D`, `VS_2D`/`FS_2D`).
+  - Verified directly on the device GPU (PowerVR Rogue GE8300, OpenGL ES 3.2): old shaders fail to link, fixed shaders link, and full `Renderer::new` + Start/Playing/Paused renders run with `glGetError() == 0` under both ES 3.0 and ES 2.0 contexts.
+- **NativeActivity lifecycle / EGL replacement** (`src/platform_android.rs`):
+  - Old `EglState` is now released (renderer first, then context/surface) **before** creating the replacement, so dropping it can no longer call `eglMakeCurrent(NO_CONTEXT)` and unbind the new context on window recreation.
+  - Fixed `Arc<Bridge>` reclaim in `on_destroy` (previous cast treated a `*const Bridge` as `Arc<Bridge>`, leaking/corrupting on destroy). The Arc is now reconstructed with `Arc::from_raw(raw as *const Bridge)`.
+  - Removed vestigial ack/condvar wait fields; callbacks publish state (`window`, `input`, lifecycle, resize) and wake the game thread non-blocking. Pipe fds are closed only when the last `Arc<Bridge>` drops (never under a running game thread).
+  - Window/input changes reconciled by generation counters with serialized input attach/detach; stale input/window pointers are never dereferenced after destroy callbacks; EGL/input cleanup happens on game-thread exit with bounded (200 ms) wait in `on_destroy`.
+- **Strict driver & fallback hardening**:
+  - ES 3.0 config/context failure now tears down the ES 3 surface and re-chooses a fresh ES 2.0 config, binds `EGL_OPENGL_ES_API`, logs EGL error codes at each stage, and falls back safely.
+  - Shader compile/link failures log full GL info logs; `Renderer::new` logs GL version/renderer/vendor; renderer retries every 500 ms with a visible dark-slate fallback clear instead of a silent black screen.
+  - Added Rust panic hook that logs panic payload/location to logcat before abort; added window resize handling and touch coordinate scaling for sub-native `resolution_scale` buffers.
+
+### Added
+- Regression test `renderer::tests::shader_stages_declare_matching_precision_for_shared_symbols` (now **11 unit tests**).
 
 ## v2.0.0 (2026-12-24)
 

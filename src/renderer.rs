@@ -6,7 +6,7 @@
 
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
 
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
 
 use crate::app::{Game, Rect, Screen, SettingsTab};
@@ -60,6 +60,10 @@ const GL_FRAGMENT_SHADER: GLenum = 0x8B30;
 const GL_VERTEX_SHADER: GLenum = 0x8B31;
 const GL_COMPILE_STATUS: GLenum = 0x8B81;
 const GL_LINK_STATUS: GLenum = 0x8B82;
+const GL_INFO_LOG_LENGTH: GLenum = 0x8B84;
+const GL_VENDOR: GLenum = 0x1F00;
+const GL_RENDERER: GLenum = 0x1F01;
+const GL_VERSION: GLenum = 0x1F02;
 const RTLD_LAZY: c_int = 1;
 
 extern "C" {
@@ -80,12 +84,15 @@ struct Gl {
     glShaderSource: unsafe extern "C" fn(GLuint, GLsizei, *const *const GLchar, *const GLint),
     glCompileShader: unsafe extern "C" fn(GLuint),
     glGetShaderiv: unsafe extern "C" fn(GLuint, GLenum, *mut GLint),
+    glGetShaderInfoLog: Option<unsafe extern "C" fn(GLuint, GLsizei, *mut GLsizei, *mut GLchar)>,
+    glGetString: Option<unsafe extern "C" fn(GLenum) -> *const c_char>,
     glDeleteShader: unsafe extern "C" fn(GLuint),
     glCreateProgram: unsafe extern "C" fn() -> GLuint,
     glAttachShader: unsafe extern "C" fn(GLuint, GLuint),
     glBindAttribLocation: unsafe extern "C" fn(GLuint, GLuint, *const GLchar),
     glLinkProgram: unsafe extern "C" fn(GLuint),
     glGetProgramiv: unsafe extern "C" fn(GLuint, GLenum, *mut GLint),
+    glGetProgramInfoLog: Option<unsafe extern "C" fn(GLuint, GLsizei, *mut GLsizei, *mut GLchar)>,
     glUseProgram: unsafe extern "C" fn(GLuint),
     glDeleteProgram: unsafe extern "C" fn(GLuint),
     glGetUniformLocation: unsafe extern "C" fn(GLuint, *const GLchar) -> GLint,
@@ -145,12 +152,15 @@ impl Gl {
                 glShaderSource: sym!(glShaderSource),
                 glCompileShader: sym!(glCompileShader),
                 glGetShaderiv: sym!(glGetShaderiv),
+                glGetShaderInfoLog: load_sym(lib, "glGetShaderInfoLog"),
+                glGetString: load_sym(lib, "glGetString"),
                 glDeleteShader: sym!(glDeleteShader),
                 glCreateProgram: sym!(glCreateProgram),
                 glAttachShader: sym!(glAttachShader),
                 glBindAttribLocation: sym!(glBindAttribLocation),
                 glLinkProgram: sym!(glLinkProgram),
                 glGetProgramiv: sym!(glGetProgramiv),
+                glGetProgramInfoLog: load_sym(lib, "glGetProgramInfoLog"),
                 glUseProgram: sym!(glUseProgram),
                 glDeleteProgram: sym!(glDeleteProgram),
                 glGetUniformLocation: sym!(glGetUniformLocation),
@@ -193,15 +203,17 @@ attribute vec2 aUv;
 attribute vec4 aCol;
 
 uniform mat4 uMvp;
-uniform vec3 uCamPos;
-uniform float uFogDensity;
-uniform float uUnlit;
+// Shared uniforms/varyings are explicitly mediump in BOTH stages so they
+// always match on strict GLES2 drivers (e.g. PowerVR rejects link on mismatch).
+uniform mediump vec3 uCamPos;
+uniform mediump float uFogDensity;
+uniform mediump float uUnlit;
 
-varying vec3 vWorldPos;
-varying vec3 vNorm;
-varying vec2 vUv;
-varying vec4 vCol;
-varying float vFog;
+varying mediump vec3 vWorldPos;
+varying mediump vec3 vNorm;
+varying mediump vec2 vUv;
+varying mediump vec4 vCol;
+varying mediump float vFog;
 
 void main() {
     gl_Position = uMvp * vec4(aPos, 1.0);
@@ -220,20 +232,20 @@ void main() {
 
 const FS_3D: &str = r#"
 precision mediump float;
-varying vec3 vWorldPos;
-varying vec3 vNorm;
-varying vec2 vUv;
-varying vec4 vCol;
-varying float vFog;
+varying mediump vec3 vWorldPos;
+varying mediump vec3 vNorm;
+varying mediump vec2 vUv;
+varying mediump vec4 vCol;
+varying mediump float vFog;
 
 uniform sampler2D uTex;
 uniform sampler2D uNormTex;
 uniform float uUseTex;
-uniform float uUnlit;
+uniform mediump float uUnlit;
 uniform float uSpecular;
 uniform float uPostGrade;
 uniform float uDesaturate;
-uniform vec3 uCamPos;
+uniform mediump vec3 uCamPos;
 
 uniform vec3 uLPos0;
 uniform vec3 uLCol0;
@@ -323,7 +335,7 @@ const VS_2D: &str = r#"
 attribute vec2 aPos;
 attribute vec4 aCol;
 uniform mat4 uOrtho;
-varying vec4 vCol;
+varying mediump vec4 vCol;
 void main() {
     gl_Position = uOrtho * vec4(aPos, 0.0, 1.0);
     vCol = aCol;
@@ -332,7 +344,7 @@ void main() {
 
 const FS_2D: &str = r#"
 precision mediump float;
-varying vec4 vCol;
+varying mediump vec4 vCol;
 void main() {
     gl_FragColor = vCol;
 }
@@ -381,10 +393,56 @@ pub struct Renderer {
     verts_2d: Vec<Vert2D>,
 }
 
+fn log_err(msg: &str) {
+    crate::platform_android::log_msg(crate::platform_android::ANDROID_LOG_ERROR, msg);
+}
+
+fn log_info(msg: &str) {
+    crate::platform_android::log_msg(crate::platform_android::ANDROID_LOG_INFO, msg);
+}
+
+unsafe fn gl_string(gl: &Gl, name: GLenum) -> String {
+    match gl.glGetString {
+        Some(f) => {
+            let p = f(name);
+            if p.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(p).to_string_lossy().into_owned()
+            }
+        }
+        None => String::new(),
+    }
+}
+
+/// Last-resort frame used only if `Renderer::new` fails: clears the surface to
+/// a visible dark slate colour (with the GL context already current) so the
+/// app never sits on an indistinguishable black screen while retrying.
+pub fn render_fallback_clear() {
+    unsafe {
+        if let Some(gl) = Gl::load() {
+            (gl.glClearColor)(0.075, 0.105, 0.13, 1.0);
+            (gl.glClear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
+    }
+}
+
 impl Renderer {
     pub fn new(map: &Map, use_mipmaps: bool) -> Option<Self> {
-        let gl = Gl::load()?;
+        let gl = match Gl::load() {
+            Some(g) => g,
+            None => {
+                log_err("Renderer: failed to resolve GLESv2 symbols via dlopen/dlsym");
+                return None;
+            }
+        };
         unsafe {
+            log_info(&format!(
+                "GL context: version='{}' renderer='{}' vendor='{}'",
+                gl_string(&gl, GL_VERSION),
+                gl_string(&gl, GL_RENDERER),
+                gl_string(&gl, GL_VENDOR)
+            ));
             let prog_3d = compile_program(&gl, VS_3D, FS_3D, &[(0, "aPos"), (1, "aNorm"), (2, "aUv"), (3, "aCol")])?;
             let prog_2d = compile_program(&gl, VS_2D, FS_2D, &[(0, "aPos"), (1, "aCol")])?;
 
@@ -1337,6 +1395,38 @@ unsafe fn upload_tex(gl: &Gl, tex: GLuint, data: &[u8], mipmaps: bool) {
     (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 }
 
+unsafe fn shader_info_log(gl: &Gl, sh: GLuint) -> String {
+    let Some(get_log) = gl.glGetShaderInfoLog else {
+        return String::new();
+    };
+    let mut len = 0;
+    (gl.glGetShaderiv)(sh, GL_INFO_LOG_LENGTH, &mut len);
+    if len <= 1 {
+        return String::new();
+    }
+    let mut buf = vec![0u8; len as usize];
+    let mut written = 0;
+    get_log(sh, len, &mut written, buf.as_mut_ptr() as *mut GLchar);
+    let end = (written.max(0) as usize).min(buf.len().saturating_sub(1));
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+unsafe fn program_info_log(gl: &Gl, prog: GLuint) -> String {
+    let Some(get_log) = gl.glGetProgramInfoLog else {
+        return String::new();
+    };
+    let mut len = 0;
+    (gl.glGetProgramiv)(prog, GL_INFO_LOG_LENGTH, &mut len);
+    if len <= 1 {
+        return String::new();
+    }
+    let mut buf = vec![0u8; len as usize];
+    let mut written = 0;
+    get_log(prog, len, &mut written, buf.as_mut_ptr() as *mut GLchar);
+    let end = (written.max(0) as usize).min(buf.len().saturating_sub(1));
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
 unsafe fn compile_shader(gl: &Gl, kind: GLenum, src: &str) -> Option<GLuint> {
     let sh = (gl.glCreateShader)(kind);
     let c = CString::new(src).ok()?;
@@ -1346,6 +1436,12 @@ unsafe fn compile_shader(gl: &Gl, kind: GLenum, src: &str) -> Option<GLuint> {
     let mut ok = 0;
     (gl.glGetShaderiv)(sh, GL_COMPILE_STATUS, &mut ok);
     if ok == 0 {
+        log_err(&format!(
+            "Shader compile failed ({}, id={}): {}",
+            if kind == GL_VERTEX_SHADER { "vertex" } else { "fragment" },
+            sh,
+            shader_info_log(gl, sh)
+        ));
         (gl.glDeleteShader)(sh);
         return None;
     }
@@ -1354,7 +1450,13 @@ unsafe fn compile_shader(gl: &Gl, kind: GLenum, src: &str) -> Option<GLuint> {
 
 unsafe fn compile_program(gl: &Gl, vs_src: &str, fs_src: &str, attribs: &[(GLuint, &str)]) -> Option<GLuint> {
     let vs = compile_shader(gl, GL_VERTEX_SHADER, vs_src)?;
-    let fs = compile_shader(gl, GL_FRAGMENT_SHADER, fs_src)?;
+    let fs = match compile_shader(gl, GL_FRAGMENT_SHADER, fs_src) {
+        Some(s) => s,
+        None => {
+            (gl.glDeleteShader)(vs);
+            return None;
+        }
+    };
     let prog = (gl.glCreateProgram)();
     (gl.glAttachShader)(prog, vs);
     (gl.glAttachShader)(prog, fs);
@@ -1368,6 +1470,7 @@ unsafe fn compile_program(gl: &Gl, vs_src: &str, fs_src: &str, attribs: &[(GLuin
     let mut ok = 0;
     (gl.glGetProgramiv)(prog, GL_LINK_STATUS, &mut ok);
     if ok == 0 {
+        log_err(&format!("Program link failed (id={}): {}", prog, program_info_log(gl, prog)));
         (gl.glDeleteProgram)(prog);
         return None;
     }
@@ -1756,4 +1859,44 @@ fn push_text(out: &mut Vec<Vert2D>, text: &str, mut x: f32, y: f32, scale: f32, 
 fn push_text_centered(out: &mut Vec<Vert2D>, text: &str, cx: f32, y: f32, scale: f32, col: [f32; 4]) {
     let w = text_width(text, scale);
     push_text(out, text, cx - w * 0.5, y, scale, col);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression test for the PowerVR GE8300 black-screen bug: GLES requires
+    /// shared uniforms/varyings to carry identical precision qualifiers in the
+    /// vertex and fragment stages. The vertex default is highp while the
+    /// fragment shader defaults to mediump (`precision mediump float;`), so
+    /// omitting an explicit qualifier on `uUnlit` / `uCamPos` made
+    /// glLinkProgram fail with "unmatched precision qualifier" on strict
+    /// drivers, leaving v2.0.0-v2.0.3 on a black screen.
+    #[test]
+    fn shader_stages_declare_matching_precision_for_shared_symbols() {
+        for sym in [
+            "uUnlit",
+            "uCamPos",
+            "vWorldPos",
+            "vNorm",
+            "vUv",
+            "vCol",
+            "vFog",
+        ] {
+            let vs_ok = VS_3D.contains(&format!("mediump float {}", sym))
+                || VS_3D.contains(&format!("mediump vec3 {}", sym))
+                || VS_3D.contains(&format!("mediump vec2 {}", sym))
+                || VS_3D.contains(&format!("mediump vec4 {}", sym));
+            let fs_ok = FS_3D.contains(&format!("mediump float {}", sym))
+                || FS_3D.contains(&format!("mediump vec3 {}", sym))
+                || FS_3D.contains(&format!("mediump vec2 {}", sym))
+                || FS_3D.contains(&format!("mediump vec4 {}", sym));
+            assert!(vs_ok, "VS_3D missing explicit mediump declaration for {sym}");
+            assert!(fs_ok, "FS_3D missing explicit mediump declaration for {sym}");
+        }
+        assert!(!VS_3D.contains("uniform float uUnlit"));
+        assert!(!FS_3D.contains("uniform float uUnlit"));
+        assert!(VS_2D.contains("varying mediump vec4 vCol;"));
+        assert!(FS_2D.contains("varying mediump vec4 vCol;"));
+    }
 }
