@@ -320,6 +320,20 @@ fn log_info(msg: &str) {
     log_msg(ANDROID_LOG_INFO, msg);
 }
 
+/// Optional diagnostic: current process resident memory from `/proc/self/status`.
+#[cfg(feature = "dev_diagnostics")]
+fn read_vm_rss_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+}
+
 // ---------------------------------------------------------------------------
 // Dynamic EGL loader (GLES 3.0 with graceful ES 2.0 fallback)
 // ---------------------------------------------------------------------------
@@ -830,6 +844,8 @@ fn run_game_loop(bridge: Arc<Bridge>) {
         let mut pacer = FramePacer::new(game.settings.fps_limit);
         let mut app_active = true;
         let mut last_tick = Instant::now();
+        #[cfg(feature = "dev_diagnostics")]
+        let mut last_diag_log = 0.0f32;
 
         log_info(&format!(
             "MW3rust v{} game thread started (gyro_available={})",
@@ -1070,6 +1086,20 @@ fn run_game_loop(bridge: Arc<Bridge>) {
                     game.joy_knob = touch.joy_axis();
                     game.step(dt, &inp);
                     game.measured_fps = pacer.measured_fps();
+                    #[cfg(feature = "dev_diagnostics")]
+                    {
+                        game.diag_mem_kb = read_vm_rss_kb();
+                        if game.real_time - last_diag_log >= 5.0 {
+                            last_diag_log = game.real_time;
+                            log_info(&format!(
+                                "DIAG fps={:.1} frame_ms={:.2} rss_kb={} gl={}",
+                                game.measured_fps,
+                                game.diag_frame_ms,
+                                game.diag_mem_kb,
+                                game.gl_version_label
+                            ));
+                        }
+                    }
 
                     if let Some(ref a) = audio {
                         a.set_ambient_enabled(game.screen == Screen::Playing);

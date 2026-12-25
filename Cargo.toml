@@ -24,6 +24,11 @@ tobj = "4.0.5"
 # Lightweight PNG decoder for bundled PBR albedo/normal textures (ARM64-friendly).
 png = "0.17"
 
+[features]
+# Optional lightweight development diagnostics (frame time, memory, asset
+# counts, GLES info). Disabled in normal release builds.
+dev_diagnostics = []
+
 [profile.release]
 opt-level = "z"
 lto = true

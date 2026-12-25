@@ -231,6 +231,10 @@ pub struct Game {
     pub measured_fps: f32,
     pub gyro_available: bool,
     pub gl_version_label: &'static str,
+    #[cfg(feature = "dev_diagnostics")]
+    pub diag_frame_ms: f32,
+    #[cfg(feature = "dev_diagnostics")]
+    pub diag_mem_kb: u64,
 
     // Scratch buffers
     events_scratch: Vec<StepEvent>,
@@ -330,6 +334,10 @@ impl Game {
             measured_fps: 30.0,
             gyro_available: false,
             gl_version_label: "GLES 2.0",
+            #[cfg(feature = "dev_diagnostics")]
+            diag_frame_ms: 33.3,
+            #[cfg(feature = "dev_diagnostics")]
+            diag_mem_kb: 0,
             events_scratch: Vec::with_capacity(32),
             hitboxes_scratch: Vec::with_capacity(24),
             mission_events_scratch: Vec::with_capacity(16),
@@ -632,6 +640,10 @@ impl Game {
 
     pub fn step(&mut self, real_dt_raw: f32, input: &FrameInput) {
         let real_dt = clamp(real_dt_raw, 0.0, 0.05);
+        #[cfg(feature = "dev_diagnostics")]
+        {
+            self.diag_frame_ms = lerp(self.diag_frame_ms, real_dt_raw * 1000.0, 0.12);
+        }
         self.real_time += real_dt;
         self.spawn_protection_timer = (self.spawn_protection_timer - real_dt).max(0.0);
 

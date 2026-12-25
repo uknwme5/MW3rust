@@ -489,6 +489,10 @@ pub struct Renderer {
     prop_models: [Option<Model>; 3],
     /// Bundled PBR texture maps keyed by MTL filename -> (albedo, normal) GL IDs.
     model_textures: HashMap<String, (GLuint, GLuint)>,
+    #[cfg(feature = "dev_diagnostics")]
+    diag_assets_loaded: usize,
+    #[cfg(feature = "dev_diagnostics")]
+    diag_asset_errors: usize,
 
     vbo_static: GLuint,
     static_batches: Vec<TexBatch>,
@@ -649,6 +653,10 @@ impl Renderer {
                 viewmodel_models: [None, None, None, None],
                 prop_models: [None, None, None],
                 model_textures: HashMap::new(),
+                #[cfg(feature = "dev_diagnostics")]
+                diag_assets_loaded: 0,
+                #[cfg(feature = "dev_diagnostics")]
+                diag_asset_errors: 0,
                 vbo_static: vbos[0],
                 static_batches: Vec::new(),
                 vbo_dyn: vbos[1],
@@ -665,6 +673,20 @@ impl Renderer {
             // Load real .obj/.mtl models from assets/models/ (APK assets on
             // Android via AAssetManager). Missing slots keep procedural fallback.
             let models = crate::models::load_asset_models();
+            #[cfg(feature = "dev_diagnostics")]
+            let diag_model_count = [
+                models.enemy_soldier.is_some(),
+                models.m4a1_fp.is_some(),
+                models.acr_fp.is_some(),
+                models.m870_fp.is_some(),
+                models.rpg_fp.is_some(),
+                models.sandbag_wall.is_some(),
+                models.ammo_crate.is_some(),
+                models.oil_drum.is_some(),
+            ]
+            .iter()
+            .filter(|&&ok| ok)
+            .count();
             if let Some(m) = models.enemy_soldier {
                 r.set_soldier_model(m);
             }
@@ -695,6 +717,11 @@ impl Renderer {
                 }
             }
             log_info(&format!("Loaded {} bundled model textures", r.model_textures.len()));
+            #[cfg(feature = "dev_diagnostics")]
+            {
+                r.diag_assets_loaded = diag_model_count + models.textures.len();
+                r.diag_asset_errors = 14 - r.diag_assets_loaded;
+            }
 
             // ----- Directional shadow map (optional, gracefully disabled) -----
             let mut shadows_enabled = false;
@@ -1453,6 +1480,20 @@ impl Renderer {
         push_rect(&mut self.verts_2d, ox + 10.0, oy + u * 0.48, ow - 22.0, u * 0.18, [0.16, 0.18, 0.18, 0.85]);
         push_rect(&mut self.verts_2d, ox + 11.0, oy + u * 0.49, (ow - 24.0) * hp_pct, u * 0.16, hp_col);
         push_text(&mut self.verts_2d, &format!("HP {}  FPS {:.0}", game.hp.ceil() as i32, game.measured_fps), ox + 10.0, oy + u * 0.72, ts * 0.50, [0.88, 0.90, 0.88, 0.85]);
+
+        #[cfg(feature = "dev_diagnostics")]
+        {
+            let d = format!(
+                "DIAG {:.1}ms  RSS {}MB  ASSETS {}/{} ERR {}  {}",
+                game.diag_frame_ms,
+                game.diag_mem_kb / 1024,
+                self.diag_assets_loaded,
+                self.diag_assets_loaded + self.diag_asset_errors,
+                self.diag_asset_errors,
+                game.gl_version_label
+            );
+            push_text(&mut self.verts_2d, &d, ox + 10.0, oy + u * 1.06, ts * 0.44, [0.52, 0.88, 0.96, 0.90]);
+        }
 
         // 7. Zone banner / Checkpoint toast / Radio subtitle
         if game.mission.zone_banner_timer > 0.0 {
