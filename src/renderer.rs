@@ -880,7 +880,7 @@ impl Renderer {
             // the sun's POV into a colour-encoded depth texture). Gracefully
             // skipped if shadows were not initialised.
             // -----------------------------------------------------------------
-            let light_vp: Option<Mat4> = if self.shadows_enabled {
+            let light_vp: Option<Mat4> = if self.shadows_enabled && gp.shadow_quality > 0 {
                 let sun_dir = Vec3::new(0.38, 0.82, 0.42).normalize_or_zero();
                 let focus = cam_eye + cam_fwd * (gp.draw_distance * 0.5);
                 let light_eye = focus - sun_dir * gp.draw_distance;
@@ -941,8 +941,9 @@ impl Renderer {
             (gl.glUniform1i)(self.u_norm_tex, 1);
 
             // Shadow sampling uniforms for the main pass.
-            (gl.glUniform1i)(self.u_shadow_enable, if self.shadows_enabled { 1 } else { 0 });
-            if self.shadows_enabled {
+            let shadow_active = light_vp.is_some();
+            (gl.glUniform1i)(self.u_shadow_enable, if shadow_active { 1 } else { 0 });
+            if shadow_active {
                 if let Some(ref lvp) = light_vp {
                     (gl.glUniformMatrix4fv)(self.u_shadow_mvp, 1, 0, lvp.0.as_ptr());
                     (gl.glUniform1i)(self.u_shadow_tex, 2);
