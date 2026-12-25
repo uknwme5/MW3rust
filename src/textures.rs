@@ -6,7 +6,7 @@
 
 use crate::math::Rng;
 
-pub const TEX_SIZE: usize = 128;
+pub const TEX_SIZE: usize = 256;
 pub const TEX_COUNT: usize = 12;
 
 /// Texture IDs mapped from `Material::tex_id()`:

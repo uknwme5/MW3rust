@@ -54,6 +54,7 @@ const GL_TEXTURE_WRAP_T: GLenum = 0x2803;
 const GL_REPEAT: GLint = 0x2901;
 const GL_TEXTURE0: GLenum = 0x84C0;
 const GL_TEXTURE1: GLenum = 0x84C1;
+const GL_TEXTURE2: GLenum = 0x84C2;
 const GL_ARRAY_BUFFER: GLenum = 0x8892;
 const GL_STATIC_DRAW: GLenum = 0x88E4;
 const GL_DYNAMIC_DRAW: GLenum = 0x88E8;
@@ -65,6 +66,13 @@ const GL_INFO_LOG_LENGTH: GLenum = 0x8B84;
 const GL_VENDOR: GLenum = 0x1F00;
 const GL_RENDERER: GLenum = 0x1F01;
 const GL_VERSION: GLenum = 0x1F02;
+
+// Framebuffer objects (core in both GLES 2.0 and 3.0) — used for shadow maps.
+const GL_FRAMEBUFFER: GLenum = 0x8D40;
+const GL_COLOR_ATTACHMENT0: GLenum = 0x8CE0;
+const GL_FRAMEBUFFER_COMPLETE: GLenum = 0x8CD5;
+const GL_CLAMP_TO_EDGE: GLenum = 0x812F;
+
 const RTLD_LAZY: c_int = 1;
 
 extern "C" {
@@ -117,6 +125,13 @@ struct Gl {
     glGenerateMipmap: Option<unsafe extern "C" fn(GLenum)>,
     glDeleteTextures: unsafe extern "C" fn(GLsizei, *const GLuint),
     glDrawArrays: unsafe extern "C" fn(GLenum, GLint, GLsizei),
+
+    // Framebuffer object functions (shadow maps).
+    glGenFramebuffers: unsafe extern "C" fn(GLsizei, *mut GLuint),
+    glBindFramebuffer: unsafe extern "C" fn(GLenum, GLuint),
+    glFramebufferTexture2D: unsafe extern "C" fn(GLenum, GLenum, GLenum, GLuint, GLint),
+    glCheckFramebufferStatus: unsafe extern "C" fn(GLenum) -> GLenum,
+    glDeleteFramebuffers: unsafe extern "C" fn(GLsizei, *const GLuint),
 }
 
 unsafe fn load_sym<T: Copy>(lib: *mut c_void, name: &str) -> Option<T> {
@@ -185,6 +200,12 @@ impl Gl {
                 glGenerateMipmap: load_sym(lib, "glGenerateMipmap"),
                 glDeleteTextures: sym!(glDeleteTextures),
                 glDrawArrays: sym!(glDrawArrays),
+
+                glGenFramebuffers: sym!(glGenFramebuffers),
+                glBindFramebuffer: sym!(glBindFramebuffer),
+                glFramebufferTexture2D: sym!(glFramebufferTexture2D),
+                glCheckFramebufferStatus: sym!(glCheckFramebufferStatus),
+                glDeleteFramebuffers: sym!(glDeleteFramebuffers),
             })
         }
     }
@@ -251,6 +272,11 @@ uniform float uPostGrade;
 uniform float uDesaturate;
 uniform mediump vec3 uCamPos;
 
+// Directional shadow mapping (sampled in the main pass).
+uniform mat4 uShadowMvp;
+uniform sampler2D uShadowTex;
+uniform float uShadowEnable;
+
 uniform vec3 uLPos0;
 uniform vec3 uLCol0;
 uniform float uLInt0;
@@ -307,6 +333,23 @@ void main() {
     light += pointLight(vWorldPos, n, uLPos2, uLCol2, uLInt2);
     light += pointLight(vWorldPos, n, uLPos3, uLCol3, uLInt3);
 
+    // Directional shadow: fragment is in shadow if it is farther from the light
+    // than the shadow map stores at that screen position (plus a small bias).
+    if (uShadowEnable > 0.5) {
+        vec4 lsp = uShadowMvp * vec4(vWorldPos, 1.0);
+        if (lsp.w > 0.01) {
+            lsp /= lsp.w;
+            vec2 suv = lsp.xy * 0.5 + 0.5;
+            float sdepth = lsp.z;
+            float smap = texture2D(uShadowTex, suv).r;
+            float bias = 0.007;
+            float inside = (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0)
+                ? 1.0 : 0.0;
+            float shadow = (inside > 0.5 && sdepth > smap + bias) ? 0.45 : 1.0;
+            light *= shadow;
+        }
+    }
+
     vec3 rgb = tex.rgb * vCol.rgb * min(light, vec3(1.95));
 
     // Blinn-Phong specular with metallic/roughness PBR distinction:
@@ -341,6 +384,34 @@ void main() {
     gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), tex.a * vCol.a);
 }
 "#;
+
+// ---------------------------------------------------------------------------
+// Directional shadow map shaders (ES 2.0 / 3.0 compatible).
+// Renders scene depth from the light's POV into a colour texture; the main
+// pass samples it for hard shadowing. Gracefully disabled if FBO creation
+// fails (see Renderer::new).
+// ---------------------------------------------------------------------------
+const VS_SHADOW: &str = r#"
+attribute vec3 aPos;
+uniform mediump mat4 uLightMvp;
+void main() {
+    gl_Position = uLightMvp * vec4(aPos, 1.0);
+}
+"#;
+
+const FS_SHADOW: &str = r#"
+precision mediump float;
+uniform float uShadowFar;
+void main() {
+    // Window-space depth [0,1] linearised by the light's far plane.
+    float d = gl_FragCoord.z / uShadowFar;
+    gl_FragColor = vec4(d, d, d, 1.0);
+}
+"#;
+
+/// Shadow map resolution. 256x256 keeps the fill-rate cost low on mobile GPUs
+/// (Adreno 610-class) while still giving readable contact shadows.
+pub const SHADOW_SIZE: i32 = 256;
 
 const VS_2D: &str = r#"
 attribute vec2 aPos;
@@ -387,8 +458,22 @@ pub struct Renderer {
     u_lcol: [GLint; 4],
     u_lint: [GLint; 4],
 
+    // Shadow mapping uniforms (prog_3d).
+    u_shadow_mvp: GLint,
+    u_shadow_tex: GLint,
+    u_shadow_enable: GLint,
+
     prog_2d: GLuint,
     u_ortho: GLint,
+
+    // Shadow map pass.
+    prog_shadow: GLuint,
+    u_light_mvp: GLint,
+    u_shadow_far: GLint,
+    shadow_fbo: GLuint,
+    shadow_tex: GLuint,
+    shadow_size: i32,
+    shadows_enabled: bool,
 
     albedo_tex: [GLuint; TEX_COUNT],
     normal_tex: [GLuint; TEX_COUNT],
@@ -515,6 +600,10 @@ impl Renderer {
                 uloc(prog_3d, "uLInt2"),
                 uloc(prog_3d, "uLInt3"),
             ];
+            // Shadow sampling uniforms on the main 3D program.
+            let u_shadow_mvp = uloc(prog_3d, "uShadowMvp");
+            let u_shadow_tex = uloc(prog_3d, "uShadowTex");
+            let u_shadow_enable = uloc(prog_3d, "uShadowEnable");
             let u_ortho = uloc(prog_2d, "uOrtho");
 
             let mut r = Self {
@@ -535,8 +624,19 @@ impl Renderer {
                 u_lpos,
                 u_lcol,
                 u_lint,
+                u_shadow_mvp,
+                u_shadow_tex,
+                u_shadow_enable,
                 prog_2d,
                 u_ortho,
+                // Shadow map pass state.
+                prog_shadow: 0,
+                u_light_mvp: 0,
+                u_shadow_far: 0,
+                shadow_fbo: 0,
+                shadow_tex: 0,
+                shadow_size: SHADOW_SIZE,
+                shadows_enabled: false,
                 albedo_tex,
                 normal_tex,
                 mipmaps_applied: can_mip,
@@ -573,6 +673,66 @@ impl Renderer {
             if let Some(m) = models.rpg_fp {
                 r.set_viewmodel_model(3, m);
             }
+
+            // ----- Directional shadow map (optional, gracefully disabled) -----
+            let mut shadows_enabled = false;
+            let mut prog_shadow = 0u32;
+            let mut shadow_fbo = 0u32;
+            let mut shadow_tex = 0u32;
+            // All FBO symbols are guaranteed present if Gl::load() succeeded.
+            if let Some(ps) = compile_program(&gl, VS_SHADOW, FS_SHADOW, &[(0, "aPos")]) {
+                prog_shadow = ps;
+                // Colour-encoded depth texture (ES 2.0 compatible).
+                (gl.glGenTextures)(1, &mut shadow_tex);
+                (gl.glBindTexture)(GL_TEXTURE_2D, shadow_tex);
+                (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as GLint);
+                (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as GLint);
+                (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                (gl.glTexImage2D)(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA as GLint,
+                    SHADOW_SIZE,
+                    SHADOW_SIZE,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    ptr::null(),
+                );
+                (gl.glGenFramebuffers)(1, &mut shadow_fbo);
+                (gl.glBindFramebuffer)(GL_FRAMEBUFFER, shadow_fbo);
+                (gl.glFramebufferTexture2D)(
+                    GL_FRAMEBUFFER,
+                    GL_COLOR_ATTACHMENT0,
+                    GL_TEXTURE_2D,
+                    shadow_tex,
+                    0,
+                );
+                let status = (gl.glCheckFramebufferStatus)(GL_FRAMEBUFFER);
+                if status == GL_FRAMEBUFFER_COMPLETE {
+                    shadows_enabled = true;
+                    log_info("Shadow map initialised");
+                } else {
+                    log_err(&format!(
+                        "Shadow map FBO incomplete (status=0x{:x})",
+                        status
+                    ));
+                    (gl.glDeleteFramebuffers)(1, &shadow_fbo);
+                    shadow_fbo = 0;
+                    (gl.glDeleteTextures)(1, &shadow_tex);
+                    shadow_tex = 0;
+                }
+                (gl.glBindFramebuffer)(GL_FRAMEBUFFER, 0);
+            }
+
+            r.prog_shadow = prog_shadow;
+            r.u_light_mvp = uloc(prog_shadow, "uLightMvp");
+            r.u_shadow_far = uloc(prog_shadow, "uShadowFar");
+            r.shadow_fbo = shadow_fbo;
+            r.shadow_tex = shadow_tex;
+            r.shadows_enabled = shadows_enabled;
+
             Some(r)
         }
     }
@@ -715,6 +875,55 @@ impl Renderer {
             let view = roll.mul(Mat4::look_at(cam_eye, cam_target, Vec3::UP));
             let vp = proj.mul(view);
 
+            // -----------------------------------------------------------------
+            // 1b. Directional shadow map pass (renders static map geometry from
+            // the sun's POV into a colour-encoded depth texture). Gracefully
+            // skipped if shadows were not initialised.
+            // -----------------------------------------------------------------
+            let light_vp: Option<Mat4> = if self.shadows_enabled {
+                let sun_dir = Vec3::new(0.38, 0.82, 0.42).normalize_or_zero();
+                let focus = cam_eye + cam_fwd * (gp.draw_distance * 0.5);
+                let light_eye = focus - sun_dir * gp.draw_distance;
+                let light_view = Mat4::look_at(light_eye, focus, Vec3::UP);
+                let range = gp.draw_distance * 0.5;
+                let light_proj =
+                    Mat4::ortho(-range, range, -range, range, 0.1, gp.draw_distance * 2.0);
+                let lvp = light_proj.mul(light_view);
+
+                let gl = self.gl;
+                (gl.glBindFramebuffer)(GL_FRAMEBUFFER, self.shadow_fbo);
+                (gl.glViewport)(0, 0, self.shadow_size, self.shadow_size);
+                (gl.glClearColor)(1.0, 1.0, 1.0, 1.0);
+                (gl.glClear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                (gl.glDisable)(GL_BLEND);
+                (gl.glEnable)(GL_DEPTH_TEST);
+                (gl.glEnable)(GL_CULL_FACE);
+                (gl.glCullFace)(GL_BACK);
+                (gl.glUseProgram)(self.prog_shadow);
+                (gl.glUniformMatrix4fv)(
+                    self.u_light_mvp,
+                    1,
+                    0,
+                    lvp.0.as_ptr(),
+                );
+                (gl.glUniform1f)(self.u_shadow_far, gp.draw_distance * 2.0);
+
+                bind_vert3d_layout(&gl, self.vbo_static);
+                for b in &self.static_batches {
+                    (gl.glDrawArrays)(GL_TRIANGLES, b.start, b.count);
+                }
+                bind_vert3d_layout(&gl, self.vbo_dyn);
+                for b in &self.dyn_batches {
+                    (gl.glDrawArrays)(GL_TRIANGLES, b.start, b.count);
+                }
+
+                (gl.glBindFramebuffer)(GL_FRAMEBUFFER, 0);
+                (gl.glViewport)(0, 0, width, height);
+                Some(lvp)
+            } else {
+                None
+            };
+
             (gl.glEnable)(GL_DEPTH_TEST);
             (gl.glEnable)(GL_CULL_FACE);
             (gl.glCullFace)(GL_BACK);
@@ -730,6 +939,18 @@ impl Renderer {
             (gl.glUniform1f)(self.u_desat, desat);
             (gl.glUniform1i)(self.u_tex, 0);
             (gl.glUniform1i)(self.u_norm_tex, 1);
+
+            // Shadow sampling uniforms for the main pass.
+            (gl.glUniform1i)(self.u_shadow_enable, if self.shadows_enabled { 1 } else { 0 });
+            if self.shadows_enabled {
+                if let Some(ref lvp) = light_vp {
+                    (gl.glUniformMatrix4fv)(self.u_shadow_mvp, 1, 0, lvp.0.as_ptr());
+                    (gl.glUniform1i)(self.u_shadow_tex, 2);
+                    (gl.glActiveTexture)(GL_TEXTURE2);
+                    (gl.glBindTexture)(GL_TEXTURE_2D, self.shadow_tex);
+                    (gl.glActiveTexture)(GL_TEXTURE0);
+                }
+            }
 
             let lights = pick_four_lights(game, gp.max_dynamic_lights);
             for i in 0..4 {
@@ -1486,6 +1707,11 @@ impl Drop for Renderer {
             (gl.glDeleteBuffers)(4, vbos.as_ptr());
             (gl.glDeleteProgram)(self.prog_3d);
             (gl.glDeleteProgram)(self.prog_2d);
+            if self.shadows_enabled {
+                (gl.glDeleteFramebuffers)(1, &self.shadow_fbo);
+                (gl.glDeleteTextures)(1, &self.shadow_tex);
+                (gl.glDeleteProgram)(self.prog_shadow);
+            }
         }
     }
 }

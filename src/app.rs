@@ -1174,7 +1174,7 @@ impl Game {
         }
     }
 
-    fn handle_step_event(&mut self, ev: StepEvent) {
+    pub(crate) fn handle_step_event(&mut self, ev: StepEvent) {
         let max_decals = self.settings.graphics.params().max_decals;
         match ev {
             StepEvent::Impact { pos, normal, mat, penetrated } => {

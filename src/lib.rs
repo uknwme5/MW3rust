@@ -54,7 +54,7 @@ mod tests {
     use crate::mission::{MissionController, MissionState, BREACH_TIME_SCALE};
     use crate::models::load_obj_from_bytes;
     use crate::pacing::{FpsLimit, PacingCalc};
-    use crate::save::{CampaignSave, CheckpointData};
+    use crate::save::CampaignSave;
     use crate::textures::{generate_all, TEX_COUNT, TEX_SIZE};
 
     fn tmp_dir(tag: &str) -> PathBuf {
@@ -435,6 +435,58 @@ mod tests {
         g.step(0.016, &FrameInput { uav_pressed: true, ..Default::default() });
         assert!(g.uav_timer > 10.0, "UAV sweep should activate");
         assert!(!g.uav_ready);
+    }
+
+    // -----------------------------------------------------------------------
+    // Score / elimination consistency regression tests
+    // Guards against "10 eliminations but SCORE: 0 then MISSION FAILED"-class
+    // bugs: eliminations and score must always be updated together, and score
+    // must never stay at 0 while kills > 0.
+    // -----------------------------------------------------------------------
+    #[test]
+    fn score_tracks_eliminations_no_zero_score_with_kills() {
+        use crate::ai::Bot;
+        use crate::ballistics::WeaponKind;
+        use crate::math::Vec3;
+
+        let mut g = Game::new();
+        g.start_campaign_from_zone(1);
+
+        // Spawn a bot; its hitbox id is what TargetHit.target_id refers to.
+        g.bots.push(Bot::spawn(1, 1, Vec3::new(0.0, 0.0, 40.0), &mut g.rng));
+
+        // Fabricate a lethal player hit on the bot — exactly the event
+        // `step_projectile` produces and `Game::step` forwards to
+        // `handle_step_event`.
+        g.handle_step_event(crate::ballistics::StepEvent::TargetHit {
+            target_id: 1,
+            pos: Vec3::new(0.0, 0.89, 40.0),
+            damage: 200.0, // lethal vs zone-1 bot (76 HP)
+            headshot: false,
+            knockback: Vec3::ZERO,
+            from_player: true,
+            weapon: WeaponKind::M4a1,
+            source_pos: g.player_eye(),
+        });
+
+        assert_eq!(g.mission.stats.kills, 1);
+        assert_eq!(g.score, 100, "one normal kill must award exactly 100 score");
+        assert!(g.score > 0, "score must never stay at 0 when eliminations > 0");
+
+        // A headshot kill awards 150 score.
+        g.bots.push(Bot::spawn(2, 1, Vec3::new(0.0, 0.0, 40.0), &mut g.rng));
+        g.handle_step_event(crate::ballistics::StepEvent::TargetHit {
+            target_id: 2,
+            pos: Vec3::new(0.0, 1.7, 40.0),
+            damage: 200.0,
+            headshot: true,
+            knockback: Vec3::ZERO,
+            from_player: true,
+            weapon: WeaponKind::M4a1,
+            source_pos: g.player_eye(),
+        });
+        assert_eq!(g.mission.stats.kills, 2);
+        assert_eq!(g.score, 250, "100 + 150 headshot kill = 250 score");
     }
 
     #[test]

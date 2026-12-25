@@ -229,6 +229,31 @@ impl Mat4 {
         ])
     }
 
+    /// Right-handed orthographic projection (OpenGL-style).
+    pub fn ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
+        let rl = 1.0 / (right - left).max(0.001);
+        let tb = 1.0 / (top - bottom).max(0.001);
+        let nf = 1.0 / (far - near).max(0.001);
+        Self([
+            2.0 * rl,
+            0.0,
+            0.0,
+            -(right + left) * rl,
+            0.0,
+            2.0 * tb,
+            0.0,
+            -(top + bottom) * tb,
+            0.0,
+            0.0,
+            -2.0 * nf,
+            -(far + near) * nf,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        ])
+    }
+
     pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {
         let f = (target - eye).normalize_or_zero();
         let s = f.cross(up).normalize_or_zero();
