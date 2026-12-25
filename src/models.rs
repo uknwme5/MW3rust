@@ -210,8 +210,17 @@ pub fn mtl_to_model_material(m: &tobj::Material) -> ModelMaterial {
     }
 }
 
-/// Ready-to-drop model slots. `None` means the file is not present yet and
-/// the legacy procedural geometry stays active for that slot.
+/// A decoded RGBA8 texture bundled with the 3D assets.
+#[derive(Clone, Debug)]
+pub struct ModelTexture {
+    pub name: String,
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Ready-to-drop model slots. `None` means the file is not present and
+/// the procedural geometry stays active for that slot.
 #[derive(Default)]
 pub struct ModelBundle {
     pub enemy_soldier: Option<Model>,
@@ -219,21 +228,41 @@ pub struct ModelBundle {
     pub acr_fp: Option<Model>,
     pub m870_fp: Option<Model>,
     pub rpg_fp: Option<Model>,
+    pub sandbag_wall: Option<Model>,
+    pub ammo_crate: Option<Model>,
+    pub oil_drum: Option<Model>,
+    pub textures: Vec<ModelTexture>,
 }
 
-/// Probe `assets/models/` for the standard model filenames and load any that
-/// are present. Missing files are normal (see `assets/models/ASSETS.md`) and
+/// Read a file from `assets/` on the host or from the APK's asset manager on
+/// Android (where APK assets are NOT ordinary filesystem paths).
+#[cfg(target_os = "android")]
+pub fn read_asset_bytes(rel_path: &str) -> Option<Vec<u8>> {
+    // In NativeActivity the asset manager serves files from inside the APK.
+    // Outside NativeActivity (host tests / desktop smoke runner) fall back to
+    // the checked-out `assets/` directory.
+    crate::platform_android::read_apk_asset(rel_path)
+        .or_else(|| fs::read(Path::new("assets").join(rel_path)).ok())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn read_asset_bytes(rel_path: &str) -> Option<Vec<u8>> {
+    fs::read(Path::new("assets").join(rel_path)).ok()
+}
+
+/// Probe `assets/models/` (host) or APK `assets/models/` (Android) for the
+/// standard model filenames and load any that are present. Missing files
 /// simply leave the corresponding procedural fallback in place.
 pub fn load_asset_models() -> ModelBundle {
-    let base = Path::new("assets").join("models");
     let mut bundle = ModelBundle::default();
 
     let try_load = |file: &str| -> Option<Model> {
-        let path = base.join(file);
-        if !path.exists() {
-            return None;
-        }
-        match load_obj_from_path(&path) {
+        let rel = format!("models/{file}");
+        let obj_bytes = read_asset_bytes(&rel)?;
+        let mtl_name = format!("{}.mtl", Path::new(file).file_stem()?.to_string_lossy());
+        let mtl_bytes = read_asset_bytes(&format!("models/{mtl_name}"))
+            .map(|data| vec![(mtl_name, data)]);
+        match load_obj_from_bytes(file, &obj_bytes, mtl_bytes.as_deref()) {
             Ok(m) => {
                 log_model_msg(false, &format!("models: loaded {} ({} meshes)", file, m.meshes.len()));
                 Some(m)
@@ -250,7 +279,69 @@ pub fn load_asset_models() -> ModelBundle {
     bundle.acr_fp = try_load("acr_fp.obj");
     bundle.m870_fp = try_load("m870_fp.obj");
     bundle.rpg_fp = try_load("rpg_fp.obj");
+    bundle.sandbag_wall = try_load("sandbag_wall.obj");
+    bundle.ammo_crate = try_load("ammo_crate.obj");
+    bundle.oil_drum = try_load("oil_drum.obj");
+
+    // Decode bundled albedo + normal PNG textures into RGBA8 for GL upload.
+    for tex_file in [
+        "soldier_albedo.png",
+        "soldier_normal.png",
+        "weapon_albedo.png",
+        "weapon_normal.png",
+        "prop_albedo.png",
+        "prop_normal.png",
+    ] {
+        if let Some(bytes) = read_asset_bytes(&format!("models/{tex_file}")) {
+            match decode_rgba_png(&bytes) {
+                Some(mut tex) => {
+                    tex.name = tex_file.to_string();
+                    log_model_msg(false, &format!("models: loaded texture {} ({}x{})", tex_file, tex.width, tex.height));
+                    bundle.textures.push(tex);
+                }
+                None => log_model_msg(true, &format!("models: failed to decode {tex_file}")),
+            }
+        }
+    }
     bundle
+}
+
+/// Decode an 8-bit RGB/RGBA PNG into an RGBA8 buffer compatible with
+/// `glTexImage2D(GL_RGBA, GL_UNSIGNED_BYTE, ...)`.
+pub fn decode_rgba_png(bytes: &[u8]) -> Option<ModelTexture> {
+    let decoder = png::Decoder::new(Cursor::new(bytes));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let raw = &buf[..info.buffer_size()];
+    let width = info.width;
+    let height = info.height;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => raw.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((width * height * 4) as usize);
+            for px in raw.chunks_exact(3) {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity((width * height * 4) as usize);
+            for &g in raw {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity((width * height * 4) as usize);
+            for px in raw.chunks_exact(2) {
+                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    Some(ModelTexture { name: String::new(), rgba, width, height })
 }
 
 /// Grey fallback material used when a model has no `.mtl` at all.

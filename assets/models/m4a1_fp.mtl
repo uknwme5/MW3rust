@@ -1,72 +1,98 @@
-# Blender MTL File: 'Flat_Guns_East.blend'
-# Material Count: 7
+# MW3rust original generated materials: m4a1_fp
+newmtl uniform
+Kd 0.2200 0.2500 0.2000
+Ks 0.0200 0.0200 0.0200
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
 
-newmtl M_PCL_Flat_Black
-Ns 0.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.003677 0.003677 0.003677
-Ks 0.000000 0.000000 0.000000
-Ke 0.000000 0.000000 0.000000
-Ni 1.450000
-d 1.000000
-illum 1
+newmtl vest
+Kd 0.2600 0.2700 0.2100
+Ks 0.0400 0.0400 0.0400
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
 
-newmtl M_PCL_Flat_Black_Lighter
-Ns 0.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.009721 0.009721 0.009721
-Ks 0.000000 0.000000 0.000000
-Ke 0.000000 0.000000 0.000000
-Ni 1.450000
-d 1.000000
-illum 1
+newmtl helmet
+Kd 0.1800 0.2000 0.1700
+Ks 0.1000 0.1000 0.1000
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
 
-newmtl M_PCL_Flat_Brown.Bole
-Ns 0.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.191202 0.057805 0.043735
-Ks 0.000000 0.000000 0.000000
-Ke 0.000000 0.000000 0.000000
-Ni 1.450000
-d 1.000000
-illum 1
+newmtl skin
+Kd 0.6200 0.4700 0.3600
+Ks 0.0100 0.0100 0.0100
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
 
-newmtl M_PCL_Flat_Grey_Dark
-Ns 0.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.072272 0.072272 0.072272
-Ks 0.000000 0.000000 0.000000
-Ke 0.000000 0.000000 0.000000
-Ni 1.450000
-d 1.000000
-illum 1
+newmtl leather
+Kd 0.1400 0.1200 0.1000
+Ks 0.0500 0.0500 0.0500
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
 
-newmtl M_PCL_Flat_Grey_Darker
-Ns 0.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.033105 0.033105 0.033105
-Ks 0.000000 0.000000 0.000000
-Ke 0.000000 0.000000 0.000000
-Ni 1.450000
-d 1.000000
-illum 1
+newmtl gunmetal
+Kd 0.1400 0.1500 0.1600
+Ks 0.6500 0.6500 0.6500
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
 
-newmtl M_PCL_Flat_Grey_Light
-Ns 0.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.212231 0.212231 0.212231
-Ks 0.000000 0.000000 0.000000
-Ke 0.000000 0.000000 0.000000
-Ni 1.450000
-d 1.000000
-illum 1
+newmtl polymer
+Kd 0.1800 0.1900 0.1700
+Ks 0.0800 0.0800 0.0800
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
 
-newmtl M_PCL_Flat_White
-Ns 0.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.783538 0.783538 0.783538
-Ks 0.000000 0.000000 0.000000
-Ke 0.000000 0.000000 0.000000
-Ni 1.450000
-d 1.000000
-illum 1
+newmtl tan_poly
+Kd 0.4200 0.3600 0.2700
+Ks 0.0600 0.0600 0.0600
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl wood
+Kd 0.3300 0.2000 0.1100
+Ks 0.0400 0.0400 0.0400
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl optic
+Kd 0.0800 0.1400 0.1600
+Ks 0.5500 0.5500 0.5500
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl glove
+Kd 0.1200 0.1200 0.1100
+Ks 0.0200 0.0200 0.0200
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl olive
+Kd 0.2400 0.2700 0.1900
+Ks 0.1200 0.1200 0.1200
+Ns 24.0
+map_Kd prop_albedo.png
+map_Bump prop_normal.png
+
+newmtl sandbag
+Kd 0.5200 0.4700 0.3600
+Ks 0.0100 0.0100 0.0100
+Ns 24.0
+map_Kd prop_albedo.png
+map_Bump prop_normal.png
+
+newmtl rust
+Kd 0.4200 0.2200 0.1400
+Ks 0.2200 0.2200 0.2200
+Ns 24.0
+map_Kd prop_albedo.png
+map_Bump prop_normal.png

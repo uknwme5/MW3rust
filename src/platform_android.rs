@@ -223,6 +223,50 @@ extern "C" {
     ) -> i32;
     fn ANativeWindow_getWidth(window: *mut ANativeWindow) -> i32;
     fn ANativeWindow_getHeight(window: *mut ANativeWindow) -> i32;
+    fn AAssetManager_open(mgr: *mut c_void, filename: *const c_char, mode: c_int) -> *mut c_void;
+    fn AAsset_read(asset: *mut c_void, buf: *mut c_void, maxlen: usize) -> isize;
+    fn AAsset_close(asset: *mut c_void);
+    fn AAsset_getLength(asset: *mut c_void) -> isize;
+}
+
+const AASSET_MODE_BUFFER: c_int = 3;
+static ASSET_MANAGER: std::sync::atomic::AtomicPtr<c_void> =
+    std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+/// Publish the NativeActivity asset manager so the model/texture loader can
+/// read bundled files from `assets/` inside the APK (not ordinary files).
+pub(crate) fn set_asset_manager(mgr: *mut c_void) {
+    ASSET_MANAGER.store(mgr, std::sync::atomic::Ordering::Release);
+}
+
+/// Read a file from the APK's `assets/` directory via `AAssetManager`.
+/// `rel_path` is relative to `assets/` (e.g. `models/m4a1_fp.obj`).
+pub fn read_apk_asset(rel_path: &str) -> Option<Vec<u8>> {
+    let mgr = ASSET_MANAGER.load(std::sync::atomic::Ordering::Acquire);
+    if mgr.is_null() {
+        return None;
+    }
+    let c = CString::new(rel_path).ok()?;
+    unsafe {
+        let asset = AAssetManager_open(mgr, c.as_ptr(), AASSET_MODE_BUFFER);
+        if asset.is_null() {
+            return None;
+        }
+        let len = AAsset_getLength(asset).max(0) as usize;
+        let mut buf = vec![0u8; len];
+        let mut off = 0usize;
+        while off < len {
+            let n = AAsset_read(asset, buf[off..].as_mut_ptr() as *mut c_void, len - off);
+            if n <= 0 {
+                AAsset_close(asset);
+                return None;
+            }
+            off += n as usize;
+        }
+        AAsset_close(asset);
+        log_info(&format!("asset: loaded {} ({} bytes)", rel_path, len));
+        Some(buf)
+    }
 }
 
 extern "C" {
@@ -1398,6 +1442,7 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
         log_error("ANativeActivity callbacks pointer is null");
         return;
     }
+    set_asset_manager((*activity).asset_manager);
     ANativeActivity_setWindowFlags(
         activity,
         AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN,

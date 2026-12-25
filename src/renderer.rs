@@ -6,6 +6,7 @@
 
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
 
@@ -484,6 +485,10 @@ pub struct Renderer {
     soldier_model: Option<Model>,
     /// Optional real `.obj` viewmodels, one per WeaponKind index.
     viewmodel_models: [Option<Model>; 4],
+    /// Optional real `.obj` environment props (sandbag wall, ammo crate, drum).
+    prop_models: [Option<Model>; 3],
+    /// Bundled PBR texture maps keyed by MTL filename -> (albedo, normal) GL IDs.
+    model_textures: HashMap<String, (GLuint, GLuint)>,
 
     vbo_static: GLuint,
     static_batches: Vec<TexBatch>,
@@ -642,6 +647,8 @@ impl Renderer {
                 mipmaps_applied: can_mip,
                 soldier_model: None,
                 viewmodel_models: [None, None, None, None],
+                prop_models: [None, None, None],
+                model_textures: HashMap::new(),
                 vbo_static: vbos[0],
                 static_batches: Vec::new(),
                 vbo_dyn: vbos[1],
@@ -655,8 +662,8 @@ impl Renderer {
             r.rebuild_static_map(map);
             r.rebuild_dynamic_map(map);
 
-            // Load real .obj/.mtl models from assets/models/ if the user has
-            // dropped them in. Missing slots keep the legacy mesh fallback.
+            // Load real .obj/.mtl models from assets/models/ (APK assets on
+            // Android via AAssetManager). Missing slots keep procedural fallback.
             let models = crate::models::load_asset_models();
             if let Some(m) = models.enemy_soldier {
                 r.set_soldier_model(m);
@@ -673,6 +680,21 @@ impl Renderer {
             if let Some(m) = models.rpg_fp {
                 r.set_viewmodel_model(3, m);
             }
+            r.prop_models = [models.sandbag_wall, models.ammo_crate, models.oil_drum];
+
+            // Upload bundled albedo + normal PNG textures for model materials.
+            for tex in &models.textures {
+                let mut id = 0u32;
+                (gl.glGenTextures)(1, &mut id);
+                upload_rgba_tex(&gl, id, &tex.rgba, tex.width, tex.height, can_mip);
+                if tex.name.contains("normal") {
+                    let key = tex.name.replace("_normal.png", "_albedo.png");
+                    r.model_textures.entry(key).or_insert((0, 0)).1 = id;
+                } else {
+                    r.model_textures.entry(tex.name.clone()).or_insert((0, 0)).0 = id;
+                }
+            }
+            log_info(&format!("Loaded {} bundled model textures", r.model_textures.len()));
 
             // ----- Directional shadow map (optional, gracefully disabled) -----
             let mut shadows_enabled = false;
@@ -848,6 +870,13 @@ impl Renderer {
 
         unsafe {
             let gl = self.gl; // Copy of the function-pointer table, avoids borrowing `self`
+            let mu = ModelUniforms {
+                use_tex: self.u_use_tex,
+                roughness: self.u_roughness,
+                metallic: self.u_metallic,
+                tex: self.u_tex,
+                norm_tex: self.u_norm_tex,
+            };
             (gl.glViewport)(0, 0, width, height);
             (gl.glClearColor)(0.46, 0.50, 0.52, 1.0);
             (gl.glClear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -917,6 +946,37 @@ impl Renderer {
                     (gl.glDrawArrays)(GL_TRIANGLES, b.start, b.count);
                 }
 
+                // Loaded .obj soldiers and props cast directional shadows too.
+                bind_vert3d_layout(&gl, self.vbo_scratch_3d);
+                if let Some(ref model) = self.soldier_model {
+                    for bot in &game.bots {
+                        if in_view(cam_eye, cam_fwd, bot.pos, gp.draw_distance, 0.30) {
+                            let tilt = bot.death_anim * std::f32::consts::FRAC_PI_2;
+                            let mat = Mat4::translation(bot.pos + Vec3::new(0.0, bot.death_anim * 0.14, 0.0))
+                                .mul(Mat4::rotate_y(bot.yaw))
+                                .mul(Mat4::rotate_x(-tilt));
+                            draw_model_shadow(&gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat);
+                        }
+                    }
+                }
+                for prop in &game.map.props {
+                    let (model_opt, scale) = match prop.kind {
+                        crate::map::PropKind::SandbagWall => (self.prop_models[0].as_ref(), 1.32),
+                        crate::map::PropKind::OilDrumRed | crate::map::PropKind::OilDrumOlive => {
+                            (self.prop_models[2].as_ref(), 1.12)
+                        }
+                        _ => (None, 1.0),
+                    };
+                    if let Some(model) = model_opt {
+                        if in_view(cam_eye, cam_fwd, prop.pos, gp.draw_distance, 0.25) {
+                            let mat = Mat4::translation(prop.pos)
+                                .mul(Mat4::rotate_y(prop.yaw))
+                                .mul(Mat4::scale(Vec3::new(prop.scale, prop.scale * scale, prop.scale)));
+                            draw_model_shadow(&gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat);
+                        }
+                    }
+                }
+
                 (gl.glBindFramebuffer)(GL_FRAMEBUFFER, 0);
                 (gl.glViewport)(0, 0, width, height);
                 Some(lvp)
@@ -983,7 +1043,16 @@ impl Renderer {
             (gl.glUniform1f)(self.u_use_tex, 0.0);
             self.verts_3d.clear();
             for prop in &game.map.props {
-                if in_view(cam_eye, cam_fwd, prop.pos, gp.draw_distance, 0.25) {
+                // Loaded .obj props are drawn with their own materials below.
+                let has_model = match prop.kind {
+                    crate::map::PropKind::SandbagWall => self.prop_models[0].is_some(),
+                    crate::map::PropKind::OilDrumRed | crate::map::PropKind::OilDrumOlive => {
+                        self.prop_models[2].is_some()
+                    }
+                    crate::map::PropKind::AmmoCrate => self.prop_models[1].is_some(),
+                    _ => false,
+                };
+                if !has_model && in_view(cam_eye, cam_fwd, prop.pos, gp.draw_distance, 0.25) {
                     push_prop(&mut self.verts_3d, prop, game.real_time);
                 }
             }
@@ -1018,12 +1087,8 @@ impl Renderer {
             }
             self.flush_3d();
 
-            // 3b. Real .obj soldier models (separate draw calls so props are not clobbered)
+            // 3b. Real .obj soldier models (per-material PBR + bundled textures)
             if let Some(ref model) = self.soldier_model {
-                // Tactical fabric (matte) with slight metallic on helmet/vest gear.
-                (gl.glUniform1f)(self.u_roughness, 0.72);
-                (gl.glUniform1f)(self.u_metallic, 0.06);
-                (gl.glUniform1f)(self.u_use_tex, 0.0); // vertex colours until textures are bundled
                 for bot in &game.bots {
                     if in_view(cam_eye, cam_fwd, bot.pos, gp.draw_distance, 0.30) {
                         let death_tilt = bot.death_anim * std::f32::consts::FRAC_PI_2;
@@ -1031,7 +1096,33 @@ impl Renderer {
                         let mat = Mat4::translation(bot.pos + Vec3::new(0.0, bot.death_anim * 0.14, 0.0))
                             .mul(Mat4::rotate_y(bot.yaw))
                             .mul(Mat4::rotate_x(-death_tilt - flinch_back));
-                        draw_model(&gl, self.prog_3d, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat);
+                        draw_model_materials(
+                            &gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat,
+                            &mu, &self.model_textures,
+                        );
+                    }
+                }
+            }
+
+            // 3c. Real .obj environment props (sandbags, drums, crates)
+            for prop in &game.map.props {
+                let (model_opt, scale) = match prop.kind {
+                    crate::map::PropKind::SandbagWall => (self.prop_models[0].as_ref(), 1.32),
+                    crate::map::PropKind::OilDrumRed | crate::map::PropKind::OilDrumOlive => {
+                        (self.prop_models[2].as_ref(), 1.12)
+                    }
+                    crate::map::PropKind::AmmoCrate => (self.prop_models[1].as_ref(), 1.0),
+                    _ => (None, 1.0),
+                };
+                if let Some(model) = model_opt {
+                    if in_view(cam_eye, cam_fwd, prop.pos, gp.draw_distance, 0.25) {
+                        let mat = Mat4::translation(prop.pos)
+                            .mul(Mat4::rotate_y(prop.yaw))
+                            .mul(Mat4::scale(Vec3::new(prop.scale, prop.scale * scale, prop.scale)));
+                        draw_model_materials(
+                            &gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat,
+                            &mu, &self.model_textures,
+                        );
                     }
                 }
             }
@@ -1131,16 +1222,10 @@ impl Renderer {
                         .mul(Mat4::rotate_y(game.sprint_blend * 0.42))
                         .mul(Mat4::rotate_x(kick_p - rel_sin * 0.38 - game.sprint_blend * 0.18))
                         .mul(Mat4::rotate_z(rel_sin * 0.28 - game.lean_blend * 0.14 + game.sprint_blend * 0.22));
-                    // Gun metal: metallic receiver/barrel, rougher polymer/furniture.
-                    let (rough, met) = match game.loadout.active {
-                        crate::ballistics::WeaponKind::Shotgun => (0.55, 0.30),
-                        crate::ballistics::WeaponKind::Rpg => (0.60, 0.25),
-                        _ => (0.40, 0.55),
-                    };
-                    (gl.glUniform1f)(self.u_roughness, rough);
-                    (gl.glUniform1f)(self.u_metallic, met);
-                    (gl.glUniform1f)(self.u_use_tex, 0.0); // vertex colours until textures are bundled
-                    draw_model(&gl, self.prog_3d, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat);
+                    draw_model_materials(
+                        &gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat,
+                        &mu, &self.model_textures,
+                    );
                 } else {
                     self.verts_3d.clear();
                     push_viewmodel(
@@ -1713,6 +1798,14 @@ impl Drop for Renderer {
                 (gl.glDeleteTextures)(1, &self.shadow_tex);
                 (gl.glDeleteProgram)(self.prog_shadow);
             }
+            for &(alb, nrm) in self.model_textures.values() {
+                if alb != 0 {
+                    (gl.glDeleteTextures)(1, &alb);
+                }
+                if nrm != 0 && nrm != alb {
+                    (gl.glDeleteTextures)(1, &nrm);
+                }
+            }
         }
     }
 }
@@ -1736,6 +1829,32 @@ unsafe fn upload_tex(gl: &Gl, tex: GLuint, data: &[u8], mipmaps: bool) {
         GL_RGBA,
         GL_UNSIGNED_BYTE,
         data.as_ptr() as *const c_void,
+    );
+    if mipmaps {
+        if let Some(gm) = gl.glGenerateMipmap {
+            gm(GL_TEXTURE_2D);
+            (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            return;
+        }
+    }
+    (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+}
+
+unsafe fn upload_rgba_tex(gl: &Gl, tex: GLuint, rgba: &[u8], w: u32, h: u32, mipmaps: bool) {
+    (gl.glBindTexture)(GL_TEXTURE_2D, tex);
+    (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    (gl.glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    (gl.glTexImage2D)(
+        GL_TEXTURE_2D,
+        0,
+        GL_RGBA as GLint,
+        w as GLsizei,
+        h as GLsizei,
+        0,
+        GL_RGBA,
+        GL_UNSIGNED_BYTE,
+        rgba.as_ptr() as *const c_void,
     );
     if mipmaps {
         if let Some(gm) = gl.glGenerateMipmap {
@@ -1829,19 +1948,76 @@ unsafe fn compile_program(gl: &Gl, vs_src: &str, fs_src: &str, attribs: &[(GLuin
     Some(prog)
 }
 
-/// Draw a loaded `.obj` model, transforming object-space vertices to world
-/// space by `transform`. Uses the vertex colour baked from the `.mtl` diffuse;
-/// roughness/metallic uniforms are set by the caller before drawing.
-unsafe fn draw_model(
+struct ModelUniforms {
+    use_tex: GLint,
+    roughness: GLint,
+    metallic: GLint,
+    tex: GLint,
+    norm_tex: GLint,
+}
+
+/// Draw a loaded `.obj` model with per-material PBR uniforms and bundled
+/// albedo/normal textures. Missing texture maps fall back to vertex colours.
+unsafe fn draw_model_materials(
     gl: &Gl,
-    prog_3d: GLuint,
+    verts: &mut Vec<Vert3D>,
+    vbo: GLuint,
+    model: &Model,
+    transform: &Mat4,
+    u: &ModelUniforms,
+    textures: &HashMap<String, (GLuint, GLuint)>,
+) {
+    bind_vert3d_layout(gl, vbo);
+    for mesh in &model.meshes {
+        verts.clear();
+        for v in &mesh.verts {
+            let p = transform.transform_point(Vec3::new(v.pos[0], v.pos[1], v.pos[2]));
+            let n = transform.transform_dir(Vec3::new(v.norm[0], v.norm[1], v.norm[2]));
+            let nl = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt().max(1e-6);
+            verts.push(Vert3D {
+                pos: [p.x, p.y, p.z],
+                norm: [n.x / nl, n.y / nl, n.z / nl],
+                uv: v.uv,
+                col: v.col,
+            });
+        }
+        if verts.is_empty() {
+            continue;
+        }
+        let mat = mesh.material_id.and_then(|i| model.materials.get(i));
+        let (rough, met) = mat.map(|m| (m.roughness, m.metallic)).unwrap_or((0.6, 0.1));
+        let tex_pair = mat
+            .and_then(|m| m.diffuse_tex.as_ref())
+            .and_then(|name| textures.get(name));
+        (gl.glUniform1f)(u.use_tex, if tex_pair.is_some() { 1.0 } else { 0.0 });
+        (gl.glUniform1f)(u.roughness, rough);
+        (gl.glUniform1f)(u.metallic, met);
+        if let Some(&(alb, nrm)) = tex_pair {
+            (gl.glActiveTexture)(GL_TEXTURE0);
+            (gl.glBindTexture)(GL_TEXTURE_2D, alb);
+            (gl.glActiveTexture)(GL_TEXTURE1);
+            (gl.glBindTexture)(GL_TEXTURE_2D, nrm);
+            (gl.glActiveTexture)(GL_TEXTURE0);
+        }
+        (gl.glBindBuffer)(GL_ARRAY_BUFFER, vbo);
+        (gl.glBufferData)(
+            GL_ARRAY_BUFFER,
+            (verts.len() * std::mem::size_of::<Vert3D>()) as GLsizeiptr,
+            verts.as_ptr() as *const c_void,
+            GL_DYNAMIC_DRAW,
+        );
+        (gl.glDrawArrays)(GL_TRIANGLES, 0, verts.len() as GLsizei);
+    }
+}
+
+/// Draw a loaded `.obj` model into the shadow map pass (aPos only).
+unsafe fn draw_model_shadow(
+    gl: &Gl,
     verts: &mut Vec<Vert3D>,
     vbo: GLuint,
     model: &Model,
     transform: &Mat4,
 ) {
-    (gl.glUseProgram)(prog_3d);
-    bind_vert3d_layout(gl, vbo);
     verts.clear();
     transform_model_vertices(model, transform, verts);
     if verts.is_empty() {

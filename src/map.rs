@@ -91,6 +91,7 @@ pub enum PropKind {
     Table,
     RubblePile,
     SandbagWall,
+    AmmoCrate,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -304,6 +305,7 @@ impl Map {
         m.props.push(Prop { kind: PropKind::OilDrumRed, pos: Vec3::new(-8.25, 0.0, 48.35), yaw: 0.0, scale: 1.0 });
         m.props.push(Prop { kind: PropKind::OilDrumOlive, pos: Vec3::new(8.2, 0.0, 37.8), yaw: 0.0, scale: 1.0 });
         m.props.push(Prop { kind: PropKind::RubblePile, pos: Vec3::new(-8.5, 0.0, 40.5), yaw: 0.4, scale: 1.1 });
+        m.props.push(Prop { kind: PropKind::AmmoCrate, pos: Vec3::new(-3.2, 0.0, 49.0), yaw: 0.35, scale: 1.0 });
 
         // Gate framing archway separating Zone 1 and Zone 2 (wide central passage x: -5.5..+5.5)
         m.add_box(Vec3::new(-10.0, 0.0, 29.4), Vec3::new(-5.5, 4.4, 30.2), Material::Concrete, conc, 0.45);
@@ -364,6 +366,7 @@ impl Map {
         m.add_wood_crate(Vec3::new(6.8, 0.0, 7.2), Vec3::new(1.4, 1.2, 1.4));
         m.props.push(Prop { kind: PropKind::RubblePile, pos: Vec3::new(-9.0, 0.0, 25.0), yaw: 1.2, scale: 1.3 });
         m.props.push(Prop { kind: PropKind::OilDrumRed, pos: Vec3::new(9.2, 0.0, 20.5), yaw: 0.0, scale: 1.0 });
+        m.props.push(Prop { kind: PropKind::AmmoCrate, pos: Vec3::new(9.0, 0.0, 24.0), yaw: -0.4, scale: 1.0 });
 
         // ===================================================================
         // ZONE 3 — SAFEHOUSE BREACH (z: -22..+2, x: -9..+9)
@@ -441,6 +444,7 @@ impl Map {
         m.tactical_lights.push((Vec3::new(0.0, 3.25, -14.5), [0.35, 0.86, 1.0], 4.2));
         m.props.push(Prop { kind: PropKind::TacticalLight, pos: Vec3::new(0.0, 3.65, -4.0), yaw: 0.0, scale: 1.0 });
         m.props.push(Prop { kind: PropKind::TacticalLight, pos: Vec3::new(0.0, 3.65, -14.5), yaw: 0.0, scale: 1.0 });
+        m.props.push(Prop { kind: PropKind::AmmoCrate, pos: Vec3::new(-7.2, 0.0, -6.8), yaw: 0.2, scale: 1.0 });
 
         // ===================================================================
         // ZONE 4 — EXTRACTION POINT (z: -49.2..-22.0)
@@ -465,6 +469,7 @@ impl Map {
         m.props.push(Prop { kind: PropKind::ExtractionFlare, pos: Vec3::new(0.0, 0.0, -44.0), yaw: 0.0, scale: 1.0 });
         m.tactical_lights.push((Vec3::new(0.0, 1.0, -44.0), [0.22, 1.0, 0.42], 5.5));
         m.props.push(Prop { kind: PropKind::RubblePile, pos: Vec3::new(8.8, 0.0, -31.5), yaw: 0.6, scale: 1.2 });
+        m.props.push(Prop { kind: PropKind::AmmoCrate, pos: Vec3::new(7.6, 0.0, -42.5), yaw: 0.6, scale: 1.0 });
 
         m
     }

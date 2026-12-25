@@ -678,4 +678,93 @@ map_Bump fabric_normal.png
             "must not respawn inside Zone 4 combat"
         );
     }
+
+    // -----------------------------------------------------------------------
+    // Phase 2: generated 3D asset integration tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn generated_models_and_textures_load_with_valid_geometry() {
+        let bundle = crate::models::load_asset_models();
+        let models = [
+            ("enemy_soldier", &bundle.enemy_soldier),
+            ("m4a1_fp", &bundle.m4a1_fp),
+            ("acr_fp", &bundle.acr_fp),
+            ("m870_fp", &bundle.m870_fp),
+            ("rpg_fp", &bundle.rpg_fp),
+            ("sandbag_wall", &bundle.sandbag_wall),
+            ("ammo_crate", &bundle.ammo_crate),
+            ("oil_drum", &bundle.oil_drum),
+        ];
+        for (name, opt) in models {
+            let m = opt.as_ref().unwrap_or_else(|| panic!("missing generated model {name}"));
+            let total_verts: usize = m.meshes.iter().map(|mm| mm.verts.len()).sum();
+            let total_tris: usize = m.meshes.iter().map(|mm| mm.indices.len() / 3).sum();
+            assert!(total_verts > 100, "{name} must have non-trivial geometry");
+            assert!(total_tris > 80, "{name} must have real triangulated topology");
+            assert!(!m.materials.is_empty(), "{name} must have materials");
+            // Verify normals are unit length, UVs finite, and materials reference textures.
+            for mesh in &m.meshes {
+                for v in &mesh.verts {
+                    let nl = (v.norm[0] * v.norm[0] + v.norm[1] * v.norm[1] + v.norm[2] * v.norm[2]).sqrt();
+                    assert!((nl - 1.0).abs() < 0.02, "{name} normal not unit: {nl}");
+                    assert!(v.uv[0].is_finite() && v.uv[1].is_finite(), "{name} UV not finite");
+                }
+            }
+            for mat in &m.materials {
+                assert!(mat.diffuse_tex.is_some(), "{name} material {} missing map_Kd", mat.name);
+                assert!(mat.normal_tex.is_some(), "{name} material {} missing map_Bump", mat.name);
+            }
+        }
+        assert_eq!(bundle.textures.len(), 6, "all 6 albedo+normal PNG textures must decode");
+        for tex in &bundle.textures {
+            assert_eq!(tex.width, 512);
+            assert_eq!(tex.height, 512);
+            assert_eq!(tex.rgba.len(), 512 * 512 * 4);
+        }
+    }
+
+    #[test]
+    fn generated_soldier_and_viewmodels_match_engine_scale() {
+        let bundle = crate::models::load_asset_models();
+        let soldier = bundle.enemy_soldier.as_ref().expect("enemy_soldier.obj");
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for mesh in &soldier.meshes {
+            for v in &mesh.verts {
+                for i in 0..3 {
+                    min[i] = min[i].min(v.pos[i]);
+                    max[i] = max[i].max(v.pos[i]);
+                }
+            }
+        }
+        let height = max[1] - min[1];
+        assert!((1.72..=1.90).contains(&height), "soldier height {height} out of 1.72..1.90m");
+        assert!(min[1].abs() < 0.06, "soldier feet must be at y=0, got {}", min[1]);
+        assert!(min[2] < -0.6, "soldier rifle must extend toward -Z (facing direction)");
+        assert!(max[0].abs() < 0.6 && min[0].abs() < 0.6, "soldier width out of range");
+
+        for (name, opt) in [
+            ("m4a1_fp", &bundle.m4a1_fp),
+            ("acr_fp", &bundle.acr_fp),
+            ("m870_fp", &bundle.m870_fp),
+            ("rpg_fp", &bundle.rpg_fp),
+        ] {
+            let m = opt.as_ref().expect(name);
+            let mut mn = [f32::INFINITY; 3];
+            let mut mx = [f32::NEG_INFINITY; 3];
+            for mesh in &m.meshes {
+                for v in &mesh.verts {
+                    for i in 0..3 {
+                        mn[i] = mn[i].min(v.pos[i]);
+                        mx[i] = mx[i].max(v.pos[i]);
+                    }
+                }
+            }
+            let length = mx[2] - mn[2];
+            assert!((0.85..=1.55).contains(&length), "{name} Z length {length} out of range");
+            assert!(mn[2] < -0.6, "{name} barrel must point -Z");
+            assert!(mx[2] > 0.2, "{name} hands/arms must extend toward +Z camera");
+        }
+    }
 }

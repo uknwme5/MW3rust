@@ -1,6 +1,6 @@
 [package]
 name = "mw3rust"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 authors = ["uknwme5", "@dumxib"]
 description = "MW3rust - lightweight 3D tactical FPS inspired by Modern Warfare 3 in pure Rust"
@@ -21,6 +21,8 @@ path = "src/bin/desktop.rs"
 # Used for the real 3D model pipeline (soldiers, weapons, hands) per the
 # "REAL 3D MODELS" directive. Models live in assets/models/.
 tobj = "4.0.5"
+# Lightweight PNG decoder for bundled PBR albedo/normal textures (ARM64-friendly).
+png = "0.17"
 
 [profile.release]
 opt-level = "z"

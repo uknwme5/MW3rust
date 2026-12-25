@@ -1,0 +1,98 @@
+# MW3rust original generated materials: rpg_fp
+newmtl uniform
+Kd 0.2200 0.2500 0.2000
+Ks 0.0200 0.0200 0.0200
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
+
+newmtl vest
+Kd 0.2600 0.2700 0.2100
+Ks 0.0400 0.0400 0.0400
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
+
+newmtl helmet
+Kd 0.1800 0.2000 0.1700
+Ks 0.1000 0.1000 0.1000
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
+
+newmtl skin
+Kd 0.6200 0.4700 0.3600
+Ks 0.0100 0.0100 0.0100
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
+
+newmtl leather
+Kd 0.1400 0.1200 0.1000
+Ks 0.0500 0.0500 0.0500
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
+
+newmtl gunmetal
+Kd 0.1400 0.1500 0.1600
+Ks 0.6500 0.6500 0.6500
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl polymer
+Kd 0.1800 0.1900 0.1700
+Ks 0.0800 0.0800 0.0800
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl tan_poly
+Kd 0.4200 0.3600 0.2700
+Ks 0.0600 0.0600 0.0600
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl wood
+Kd 0.3300 0.2000 0.1100
+Ks 0.0400 0.0400 0.0400
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl optic
+Kd 0.0800 0.1400 0.1600
+Ks 0.5500 0.5500 0.5500
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl glove
+Kd 0.1200 0.1200 0.1100
+Ks 0.0200 0.0200 0.0200
+Ns 24.0
+map_Kd weapon_albedo.png
+map_Bump weapon_normal.png
+
+newmtl olive
+Kd 0.2400 0.2700 0.1900
+Ks 0.1200 0.1200 0.1200
+Ns 24.0
+map_Kd prop_albedo.png
+map_Bump prop_normal.png
+
+newmtl sandbag
+Kd 0.5200 0.4700 0.3600
+Ks 0.0100 0.0100 0.0100
+Ns 24.0
+map_Kd prop_albedo.png
+map_Bump prop_normal.png
+
+newmtl rust
+Kd 0.4200 0.2200 0.1400
+Ks 0.2200 0.2200 0.2200
+Ns 24.0
+map_Kd prop_albedo.png
+map_Bump prop_normal.png

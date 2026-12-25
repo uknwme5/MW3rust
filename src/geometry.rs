@@ -597,6 +597,17 @@ pub fn push_prop(out: &mut Vec<Vert3D>, prop: &Prop, time: f32) {
                 }
             }
         }
+        PropKind::AmmoCrate => {
+            let olive = [0.26, 0.29, 0.20, 1.0];
+            let wood = [0.34, 0.22, 0.13, 1.0];
+            push_box_xform(out, m, Vec3::new(0.0, 0.27, 0.0), Vec3::new(0.86, 0.52, 0.56), olive);
+            push_box_xform(out, m, Vec3::new(0.0, 0.54, 0.0), Vec3::new(0.90, 0.04, 0.60), wood);
+            for sx in [-1.0f32, 1.0] {
+                for sz in [-1.0f32, 1.0] {
+                    push_box_xform(out, m, Vec3::new(sx * 0.41, 0.27, sz * 0.26), Vec3::new(0.06, 0.54, 0.06), wood);
+                }
+            }
+        }
         PropKind::RubblePile => {
             let stone = [0.46, 0.44, 0.40, 1.0];
             let dark = [0.36, 0.34, 0.32, 1.0];

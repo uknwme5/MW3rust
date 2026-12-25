@@ -1,15 +1,33 @@
-# MW3rust — Real 3D Model Asset Pipeline
+# MW3rust — Original 3D Model Asset Pipeline
 
-**STATUS: NO REAL 3D MODELS ARE BUNDLED YET.** This folder contains the ready-to-use
-`.obj` / `.mtl` loading pipeline, but no third-party models were downloaded or
-authored here. No cube/box fallback is being passed off as a "real model" — the
-renderer still uses its legacy procedural geometry until genuine MW3-style
-assets are dropped into this folder and the APK is rebuilt.
+**STATUS: ORIGINAL 3D ASSETS BUNDLED (v2.2.0).** All `.obj`, `.mtl`, and PNG
+texture files in this folder are original assets generated from scratch by
+`tools/gen_assets.py` (Python 3 + Pillow). No third-party or copyrighted
+models/textures were downloaded or copied.
 
-The `tobj` 4.0.5 loader in `src/models.rs` and the PBR shader in `src/renderer.rs`
-(albedo `uTex`, normal `uNormTex`, `uRoughness`, `uMetallic`) are active now.
-`Renderer::new` probes these exact filenames on startup and `scripts/build_apk.sh`
-packages `assets/` into the APK via `aapt2 link -A assets`.
+On Android, `NativeActivity` publishes `AAssetManager` and `src/models.rs`
+reads these files directly from inside the APK (`AAssetManager_open`), then
+decodes albedo/normal PNGs via the `png` crate and binds them per-material in
+`src/renderer.rs`. Missing files gracefully fall back to procedural geometry.
+
+Regenerate with: `python3 tools/gen_assets.py`
+
+## Bundled original assets
+
+| Model | Triangles | Purpose |
+| --- | --- | --- |
+| `enemy_soldier.obj` | 1,896 | Tactical soldier: helmet, goggles, NVG mount, plate carrier, MOLLE pouches, radio, articulated limbs, kneepads, boots, gloves, rifle |
+| `m4a1_fp.obj` | 972 | M4A1 Carbine + gloved hands/forearms, rail handguard, optic, curved magazine, flash hider |
+| `acr_fp.obj` | 792 | ACR 6.8 + gloved hands/forearms, FDE receiver, armored red-dot |
+| `m870_fp.obj` | 1,068 | M870 Breacher + gloved hands/forearms, ribbed pump, shell saddle |
+| `rpg_fp.obj` | 944 | RPG-7 + gloved hands/forearms, wooden heat shield, PG-7VL warhead |
+| `sandbag_wall.obj` | 1,584 | Stacked burlap sandbag emplacement |
+| `ammo_crate.obj` | 132 | Reinforced military ammunition crate |
+| `oil_drum.obj` | 384 | Ribbed steel fuel drum with bung caps |
+
+Textures (512×512 albedo + Sobel-derived tangent-space normal PNG):
+`soldier_albedo.png` / `soldier_normal.png`, `weapon_albedo.png` /
+`weapon_normal.png`, `prop_albedo.png` / `prop_normal.png`.
 
 ---
 
