@@ -768,4 +768,19 @@ impl Map {
             _ => (Vec3::new(0.0, 0.0, -24.5), 0.0),
         }
     }
+
+    /// Safe, already-cleared rear position for the zone that a checkpoint was
+    /// saved in. Checkpoints must NEVER respawn the player inside the next
+    /// active combat zone or in enemy line of sight.
+    ///
+    /// `zone` is the checkpoint zone number (2 = after clearing zone 1,
+    /// 3 = after clearing zone 2, 4 = after clearing zone 3).
+    pub fn checkpoint_rear_pos(zone: u8) -> Vec3 {
+        match zone {
+            2 => Vec3::new(0.0, 0.0, 56.0),  // rear of Zone 1 insertion alley
+            3 => Vec3::new(-6.0, 0.0, 28.0), // rear of Zone 2 market courtyard
+            4 => Vec3::new(0.0, 0.0, -9.0),  // behind safehouse exit doorframe, facing Zone 4
+            _ => Vec3::new(0.0, 0.0, 51.0),
+        }
+    }
 }

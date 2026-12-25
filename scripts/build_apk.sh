@@ -6,8 +6,8 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION_NAME="2.0.4"
-VERSION_CODE="6"
+VERSION_NAME="2.1.0"
+VERSION_CODE="7"
 ANDROID_JAR="${ANDROID_JAR:-$HOME/.cache/android-sdk/platform-35/android-35/android.jar}"
 KEYSTORE="${MW3_KEYSTORE:-$HOME/.android/mw3rust.keystore}"
 KEY_ALIAS="${MW3_KEY_ALIAS:-mw3rust}"
@@ -40,11 +40,18 @@ echo "==> aapt2 compile"
 aapt2 compile --dir android/res -o "$BUILD/res.zip"
 
 echo "==> aapt2 link"
+# Package assets/models/*.obj + *.mtl into the APK assets/ directory so the
+# native model loader can pick up real 3D models dropped in by the user.
+ASSET_FLAGS=""
+if [ -d "$ROOT/assets" ]; then
+    ASSET_FLAGS="-A $ROOT/assets"
+fi
 aapt2 link \
     -o "$BUILD/base.apk" \
     -I "$ANDROID_JAR" \
     --manifest android/AndroidManifest.xml \
     -R "$BUILD/res.zip" \
+    $ASSET_FLAGS \
     --min-sdk-version "$MIN_SDK" \
     --target-sdk-version "$TARGET_SDK" \
     --version-code "$VERSION_CODE" \

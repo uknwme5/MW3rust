@@ -205,8 +205,16 @@ pub struct Game {
     // Enemies & stats
     pub bots: Vec<Bot>,
     next_bot_id: usize,
+    /// Bitmask of zones whose enemy squads have already been spawned this
+    /// campaign session. Makes `spawn_zone_enemies` idempotent so a breach
+    /// or mission-select re-entry never double-spawns a zone.
+    spawned_zones: u8,
     pub score: u32,
     pub headshot_toast_timer: f32,
+
+    /// Seconds of spawn protection remaining after loading a checkpoint.
+    /// Enemies cannot damage the player while this is > 0.
+    pub spawn_protection_timer: f32,
 
     // Effects
     pub projectiles: Vec<Projectile>,
@@ -306,8 +314,10 @@ impl Game {
             joy_knob: Vec2::new(0.0, 0.0),
             bots: Vec::with_capacity(24),
             next_bot_id: 1,
+            spawned_zones: 0,
             score: 0,
             headshot_toast_timer: 0.0,
+            spawn_protection_timer: 0.0,
             projectiles: Vec::with_capacity(48),
             tracers: Vec::with_capacity(48),
             particles: Vec::with_capacity(280),
@@ -425,6 +435,8 @@ impl Game {
         self.killfeed.clear();
         self.hitmarker_timer = 0.0;
         self.score = 0;
+        self.spawned_zones = 0;
+        self.spawn_protection_timer = 0.0;
 
         if z >= 4 {
             let _ = self.map.force_breach_door();
@@ -442,6 +454,8 @@ impl Game {
             self.start_campaign_from_zone(cp.zone);
             self.player_pos = cp.pos;
             self.yaw = cp.yaw;
+            self.hp = self.max_hp; // full 100 HP on checkpoint load
+            self.spawn_protection_timer = 2.5; // 2.5s spawn protection
             if cp.breached {
                 let _ = self.map.force_breach_door();
             }
@@ -470,7 +484,7 @@ impl Game {
         self.save.checkpoint = CheckpointData {
             zone,
             state_id: self.mission.state as u8,
-            pos: Map::zone_spawn_point(zone).0,
+            pos: Map::checkpoint_rear_pos(zone),
             yaw: 0.0,
             breached: !self.map.is_breach_door_alive(),
             intel_secured: self.mission.intel_progress >= 1.0,
@@ -487,7 +501,15 @@ impl Game {
         self.push_killfeed(format!("CHECKPOINT: ZONE {}", zone), true);
     }
 
-    fn spawn_zone_enemies(&mut self, zone: u8) {
+    /// Idempotent: spawns the enemy squad for `zone` at most once per campaign
+    /// session (tracked by `spawned_zones`). Used both by Mission Select and by
+    /// the continuous ZoneTransition / BreachSequence -> InteriorClear path.
+    pub(crate) fn spawn_zone_enemies(&mut self, zone: u8) {
+        let bit = 1u8 << (zone.saturating_sub(1).min(3));
+        if self.spawned_zones & bit != 0 {
+            return; // already spawned this session
+        }
+        self.spawned_zones |= bit;
         let idx = (zone.saturating_sub(1) as usize).min(3);
         let spawns = self.map.zone_spawns[idx].clone();
         for sp in spawns {
@@ -497,7 +519,7 @@ impl Game {
         }
     }
 
-    fn apply_mission_events(&mut self, events: Vec<MissionEvent>) {
+    pub(crate) fn apply_mission_events(&mut self, events: Vec<MissionEvent>) {
         for ev in events {
             match ev {
                 MissionEvent::RadioLine(_, _) => {
@@ -611,6 +633,7 @@ impl Game {
     pub fn step(&mut self, real_dt_raw: f32, input: &FrameInput) {
         let real_dt = clamp(real_dt_raw, 0.0, 0.05);
         self.real_time += real_dt;
+        self.spawn_protection_timer = (self.spawn_protection_timer - real_dt).max(0.0);
 
         // Ambient green extraction smoke plume
         self.flare_smoke_timer -= real_dt;
@@ -1225,11 +1248,11 @@ impl Game {
                         self.push_sound(SoundEvent::KillConfirm);
                         let hs = if headshot { " HS" } else { "" };
                         self.push_killfeed(format!("[{}]{} {}", weapon.short_tag(), hs, cs), false);
-                        self.spawn_hit_burst(pos, 10, [0.95, 0.72, 0.28, 0.95]);
+                        self.spawn_blood_burst(pos, 12);
                     } else {
                         self.hitmarker_kill = false;
                         self.push_sound(if headshot { SoundEvent::HeadshotPing } else { SoundEvent::Hitmarker });
-                        self.spawn_hit_burst(pos, 5, [0.92, 0.86, 0.76, 0.9]);
+                        self.spawn_blood_burst(pos, 6);
                     }
                 } else if target_id == 0 {
                     self.damage_player_from(damage, Some(source_pos));
@@ -1337,6 +1360,9 @@ impl Game {
         if self.screen != Screen::Playing || self.hp <= 0.0 {
             return;
         }
+        if self.spawn_protection_timer > 0.0 {
+            return; // spawn protection: never shot immediately on respawn
+        }
         self.hp = (self.hp - amount).max(0.0);
         self.regen_delay = REGEN_DELAY_SECS;
         self.damage_vignette = (self.damage_vignette + 0.56).min(1.0);
@@ -1379,16 +1405,38 @@ impl Game {
         }
     }
 
-    fn spawn_hit_burst(&mut self, pos: Vec3, count: usize, color: [f32; 4]) {
+    /// Crisp red blood hit-effect particles + fine mist when a bullet strikes
+    /// an enemy. Respects the global particle cap via `update_effects`.
+    fn spawn_blood_burst(&mut self, pos: Vec3, count: usize) {
         for _ in 0..count {
             self.particles.push(Particle {
                 pos,
-                vel: Vec3::new(self.rng.range(-3.0, 3.0), self.rng.range(0.5, 3.2), self.rng.range(-3.0, 3.0)),
-                size: self.rng.range(0.055, 0.11),
-                color,
-                life: self.rng.range(0.16, 0.32),
-                max_life: 0.32,
-                gravity: 11.5,
+                vel: Vec3::new(
+                    self.rng.range(-2.5, 2.5),
+                    self.rng.range(0.0, 2.5),
+                    self.rng.range(-2.5, 2.5),
+                ),
+                size: self.rng.range(0.07, 0.14),
+                color: [0.72, 0.08, 0.10, 0.88], // deep red blood
+                life: self.rng.range(0.22, 0.45),
+                max_life: 0.45,
+                gravity: 14.0,
+            });
+        }
+        // Fine red mist that lingers a little longer.
+        for _ in 0..(count / 2) {
+            self.particles.push(Particle {
+                pos,
+                vel: Vec3::new(
+                    self.rng.range(-1.2, 1.2),
+                    self.rng.range(-0.5, 1.5),
+                    self.rng.range(-1.2, 1.2),
+                ),
+                size: self.rng.range(0.04, 0.09),
+                color: [0.85, 0.25, 0.30, 0.55],
+                life: self.rng.range(0.4, 0.8),
+                max_life: 0.8,
+                gravity: 6.0,
             });
         }
     }

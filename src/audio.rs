@@ -285,16 +285,19 @@ impl AudioMixer {
                             * v.gain
                     }
                     SoundEvent::FootstepConcrete(_) => {
-                        v.lp += (white - v.lp) * 0.14;
-                        (v.lp * (-t * 52.0).exp() * 1.4
-                            + (t * 140.0 * pm * tau).sin() * (-t * 70.0).exp() * 0.4)
-                            * v.gain
+                        // Bandpass-ish noise crunch (1.2k-3.5kHz grit) via the
+                        // lowpassed noise floor, plus a randomized low heel thump.
+                        v.lp += (white - v.lp) * 0.10;
+                        let crunch = v.lp * (-t * 60.0).exp() * 1.5;
+                        let heel = (t * 115.0 * pm * tau).sin() * (-t * 95.0).exp() * 0.9;
+                        (crunch + heel) * v.gain
                     }
                     SoundEvent::FootstepWood(_) => {
-                        v.lp += (white - v.lp) * 0.22;
-                        ((t * 210.0 * pm * tau).sin() * (-t * 44.0).exp() * 0.7
-                            + v.lp * (-t * 48.0).exp())
-                            * v.gain
+                        // Warmer hollow mid-low knock (180-450 Hz), quick decay.
+                        let knock = (t * 280.0 * pm * tau).sin() * (-t * 55.0).exp() * 0.85;
+                        v.lp += (white - v.lp) * 0.18;
+                        let body = v.lp * (-t * 40.0).exp() * 0.5;
+                        (knock + body) * v.gain
                     }
                     SoundEvent::Hitmarker => {
                         let t1 = (t * 2600.0 * tau).sin() * (-t * 115.0).exp();

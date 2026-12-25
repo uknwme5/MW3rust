@@ -21,6 +21,7 @@ pub mod input;
 pub mod map;
 pub mod math;
 pub mod mission;
+pub mod models;
 pub mod pacing;
 pub mod save;
 pub mod textures;
@@ -51,8 +52,9 @@ mod tests {
     use crate::map::{Map, Material};
     use crate::math::{Aabb, Rng, Vec3};
     use crate::mission::{MissionController, MissionState, BREACH_TIME_SCALE};
+    use crate::models::load_obj_from_bytes;
     use crate::pacing::{FpsLimit, PacingCalc};
-    use crate::save::CampaignSave;
+    use crate::save::{CampaignSave, CheckpointData};
     use crate::textures::{generate_all, TEX_COUNT, TEX_SIZE};
 
     fn tmp_dir(tag: &str) -> PathBuf {
@@ -470,5 +472,158 @@ mod tests {
         let mut pcm = [0i16; 256];
         mixer.render_i16(&mut pcm);
         assert!(pcm.iter().any(|&s| s != 0));
+    }
+
+    #[test]
+    fn obj_mtl_loader_parses_geometry_normals_uvs_and_materials() {
+        let obj = b"\
+mtllib test_soldier.mtl
+o test_part
+v 0.0 0.0 0.0
+v 1.0 0.0 0.0
+v 0.0 1.0 0.0
+vt 0.0 0.0
+vt 1.0 0.0
+vt 0.0 1.0
+vn 0.0 0.0 1.0
+usemtl matte_fabric
+f 1/1/1 2/2/1 3/3/1
+";
+        let mtl = b"\
+newmtl matte_fabric
+Kd 0.24 0.27 0.22
+Ks 0.02 0.02 0.02
+map_Kd fabric_albedo.png
+map_Bump fabric_normal.png
+";
+        let mtl_pairs = vec![("test_soldier.mtl".to_string(), mtl.to_vec())];
+        let model = load_obj_from_bytes("test_soldier.obj", obj, Some(&mtl_pairs))
+            .expect("embedded .obj/.mtl must parse");
+
+        assert_eq!(model.meshes.len(), 1);
+        assert_eq!(model.materials.len(), 1);
+        let mat = &model.materials[0];
+        assert!((mat.diffuse[1] - 0.27).abs() < 1e-4);
+        assert!(mat.diffuse_tex.as_deref() == Some("fabric_albedo.png"));
+        assert!(mat.normal_tex.as_deref() == Some("fabric_normal.png"));
+        assert!(mat.roughness > 0.8, "matte fabric must be rough");
+        assert!(mat.metallic < 0.1, "matte fabric must be dielectric");
+
+        let mesh = &model.meshes[0];
+        assert_eq!(mesh.verts.len(), 3);
+        assert_eq!(mesh.indices.len(), 3);
+        assert!((mesh.verts[0].norm[2] - 1.0).abs() < 1e-4);
+        assert!((mesh.verts[1].uv[0] - 1.0).abs() < 1e-4);
+        assert!((mesh.verts[0].col[1] - 0.27).abs() < 1e-4);
+    }
+
+    // -----------------------------------------------------------------------
+    // P0 Zone 3 spawn fix + checkpoint safety tests (v2.1.0)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn zone1_to_zone3_breach_spawns_interior_enemies() {
+        let mut game = Game::new();
+        let mut ev = Vec::new();
+
+        // Start campaign at Zone 1
+        game.mission.start_campaign(&mut ev);
+        game.apply_mission_events(std::mem::take(&mut ev));
+
+        // Clear Zone 1 patrol -> PatrolCleared (checkpoint zone 2 saved)
+        game.mission
+            .update(2.0, Vec3::new(0.0, 0.0, 48.0), false, 4, 0, 0, &mut ev);
+        game.apply_mission_events(std::mem::take(&mut ev));
+        assert_eq!(game.mission.state, MissionState::ObjectiveActive);
+
+        game.mission
+            .update(0.1, Vec3::new(0.0, 0.0, 38.0), false, 0, 0, 0, &mut ev);
+        game.apply_mission_events(std::mem::take(&mut ev));
+        assert_eq!(game.mission.state, MissionState::PatrolCleared);
+
+        // Enter Zone 2 courtyard -> ZoneTransition
+        game.mission
+            .update(0.1, Vec3::new(0.0, 0.0, 27.0), false, 0, 0, 0, &mut ev);
+        game.apply_mission_events(std::mem::take(&mut ev));
+        assert_eq!(game.mission.state, MissionState::ZoneTransition);
+
+        // Reach the safehouse door -> BreachAvailable (checkpoint zone 3 saved)
+        game.mission
+            .update(0.1, Vec3::new(0.0, 0.0, 5.0), false, 0, 0, 0, &mut ev);
+        game.apply_mission_events(std::mem::take(&mut ev));
+        assert_eq!(game.mission.state, MissionState::BreachAvailable);
+
+        // Plant the breach charge at the door -> BreachSequence
+        game.player_pos = game.mission.breach_door_pos;
+        game.mission
+            .update(0.1, game.player_pos, true, 0, 0, 0, &mut ev);
+        game.apply_mission_events(std::mem::take(&mut ev));
+        assert_eq!(game.mission.state, MissionState::BreachSequence);
+
+        // Run the breach to explosion -> SpawnZoneEnemies(3) fires
+        game.mission
+            .update(1.0, game.player_pos, false, 0, 0, 0, &mut ev);
+        game.apply_mission_events(std::mem::take(&mut ev));
+
+        // Completing the Zone 3 wall breach must spawn the interior squad.
+        assert!(
+            game.alive_in_zone(3) > 0,
+            "Zone 3 breach must spawn interior enemies"
+        );
+    }
+
+    #[test]
+    fn spawn_zone_enemies_is_idempotent() {
+        let mut game = Game::new();
+        game.spawn_zone_enemies(3);
+        let first = game.alive_in_zone(3);
+        assert!(first > 0, "spawn_zone_enemies(3) must spawn the squad");
+        // Calling again must not double-spawn the zone.
+        game.spawn_zone_enemies(3);
+        assert_eq!(
+            game.alive_in_zone(3),
+            first,
+            "spawn_zone_enemies must be idempotent per session"
+        );
+    }
+
+    #[test]
+    fn checkpoint_reload_restores_100hp_and_safe_position() {
+        let mut game = Game::new();
+
+        // Force the IntelSecured checkpoint path (zone 3 cleared) through
+        // record_checkpoint, which must write the SAFE rear position.
+        let ev = vec![crate::mission::MissionEvent::CheckpointSaved(4)];
+        game.apply_mission_events(ev);
+
+        let cp = &game.save.checkpoint;
+        assert!(game.save.has_checkpoint);
+        assert_eq!(cp.zone, 4);
+        // Checkpoint must be stored at the safe rear of Zone 3, never inside
+        // the Zone 4 combat spawn at z = -24.5.
+        assert!(
+            (cp.pos.z - (-9.0)).abs() < 0.01,
+            "checkpoint must store safe Zone 3 rear, got z={}",
+            cp.pos.z
+        );
+        assert!(cp.pos.z > -20.0, "must not store checkpoint inside Zone 4 combat");
+
+        // Now reload that checkpoint.
+        game.continue_mission();
+
+        // Full 100 HP restored on checkpoint load.
+        assert!((game.hp - 100.0).abs() < 1e-4, "hp must restore to 100");
+        // 2.5 seconds of spawn protection granted.
+        assert!((game.spawn_protection_timer - 2.5).abs() < 0.01);
+        // Player respawns in the safe rear of Zone 3.
+        assert!(
+            (game.player_pos.z - (-9.0)).abs() < 0.01,
+            "checkpoint must respawn in safe Zone 3 rear, got z={}",
+            game.player_pos.z
+        );
+        assert!(
+            game.player_pos.z > -20.0,
+            "must not respawn inside Zone 4 combat"
+        );
     }
 }

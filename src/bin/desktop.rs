@@ -1,4 +1,4 @@
-//! Headless simulation smoke runner for MW3rust v2.0.4.
+//! Headless simulation smoke runner for MW3rust v2.1.0.
 
 use mw3rust::app::Game;
 use mw3rust::input::FrameInput;

@@ -18,6 +18,7 @@ use crate::input::{ButtonCircle, HudRects};
 use crate::map::{Map, MAP_HALF_X, MAP_MAX_Z, MAP_MIN_Z};
 use crate::math::{clamp, lerp, yaw_pitch_forward, Aabb, Mat4, Vec2, Vec3};
 use crate::mission::MissionState;
+use crate::models::{Model, transform_model_vertices};
 use crate::textures::{generate_all, TEX_COUNT, TEX_SIZE};
 use crate::ui::MenuRects;
 
@@ -71,6 +72,7 @@ extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
+#[derive(Clone, Copy)]
 struct Gl {
     glViewport: unsafe extern "C" fn(GLint, GLint, GLsizei, GLsizei),
     glClearColor: unsafe extern "C" fn(GLfloat, GLfloat, GLfloat, GLfloat),
@@ -243,6 +245,8 @@ uniform sampler2D uNormTex;
 uniform float uUseTex;
 uniform mediump float uUnlit;
 uniform float uSpecular;
+uniform float uRoughness;
+uniform float uMetallic;
 uniform float uPostGrade;
 uniform float uDesaturate;
 uniform mediump vec3 uCamPos;
@@ -305,12 +309,19 @@ void main() {
 
     vec3 rgb = tex.rgb * vCol.rgb * min(light, vec3(1.95));
 
-    // Blinn-Phong specular highlight (wet asphalt, metal, weapons, helmets)
+    // Blinn-Phong specular with metallic/roughness PBR distinction:
+    //   metal    -> coloured, sharp highlight  (gun receiver, barrel, helmet)
+    //   dielectric -> white, broad dim highlight (matte military fabric, vest)
     if (uSpecular > 0.5) {
         vec3 vdir = normalize(uCamPos - vWorldPos);
         vec3 hvec = normalize(sunDir + vdir);
-        float spec = pow(max(dot(n, hvec), 0.0), 28.0);
-        rgb += vec3(0.32, 0.34, 0.36) * spec * (uUseTex > 0.5 ? 0.32 : 0.48);
+        float ndh = max(dot(n, hvec), 0.0);
+        float spec0 = mix(0.04, 1.0, uMetallic);          // Fresnel at normal incidence
+        vec3  specCol = mix(vec3(0.04), tex.rgb, uMetallic); // metal tints by albedo
+        float rough = clamp(uRoughness, 0.05, 1.0);
+        float exp = max(8.0, 90.0 * (1.0 - rough) * (1.0 - rough));
+        float spec = pow(ndh, exp);
+        rgb += specCol * spec * spec0 * (1.0 - rough * 0.5);
     }
 
     // Atmospheric fog (overcast warm-slate horizon)
@@ -370,6 +381,8 @@ pub struct Renderer {
     u_desat: GLint,
     u_tex: GLint,
     u_norm_tex: GLint,
+    u_roughness: GLint,
+    u_metallic: GLint,
     u_lpos: [GLint; 4],
     u_lcol: [GLint; 4],
     u_lint: [GLint; 4],
@@ -380,6 +393,12 @@ pub struct Renderer {
     albedo_tex: [GLuint; TEX_COUNT],
     normal_tex: [GLuint; TEX_COUNT],
     mipmaps_applied: bool,
+
+    /// Optional real `.obj` soldier model; when `None` the procedural
+    /// `push_soldier` geometry is used (no fake fallback — just the legacy mesh).
+    soldier_model: Option<Model>,
+    /// Optional real `.obj` viewmodels, one per WeaponKind index.
+    viewmodel_models: [Option<Model>; 4],
 
     vbo_static: GLuint,
     static_batches: Vec<TexBatch>,
@@ -472,6 +491,8 @@ impl Renderer {
             let u_unlit = uloc(prog_3d, "uUnlit");
             let u_use_tex = uloc(prog_3d, "uUseTex");
             let u_spec = uloc(prog_3d, "uSpecular");
+            let u_roughness = uloc(prog_3d, "uRoughness");
+            let u_metallic = uloc(prog_3d, "uMetallic");
             let u_post = uloc(prog_3d, "uPostGrade");
             let u_desat = uloc(prog_3d, "uDesaturate");
             let u_tex = uloc(prog_3d, "uTex");
@@ -505,6 +526,8 @@ impl Renderer {
                 u_unlit,
                 u_use_tex,
                 u_spec,
+                u_roughness,
+                u_metallic,
                 u_post,
                 u_desat,
                 u_tex,
@@ -517,6 +540,8 @@ impl Renderer {
                 albedo_tex,
                 normal_tex,
                 mipmaps_applied: can_mip,
+                soldier_model: None,
+                viewmodel_models: [None, None, None, None],
                 vbo_static: vbos[0],
                 static_batches: Vec::new(),
                 vbo_dyn: vbos[1],
@@ -529,7 +554,39 @@ impl Renderer {
             };
             r.rebuild_static_map(map);
             r.rebuild_dynamic_map(map);
+
+            // Load real .obj/.mtl models from assets/models/ if the user has
+            // dropped them in. Missing slots keep the legacy mesh fallback.
+            let models = crate::models::load_asset_models();
+            if let Some(m) = models.enemy_soldier {
+                r.set_soldier_model(m);
+            }
+            if let Some(m) = models.m4a1_fp {
+                r.set_viewmodel_model(0, m);
+            }
+            if let Some(m) = models.acr_fp {
+                r.set_viewmodel_model(1, m);
+            }
+            if let Some(m) = models.m870_fp {
+                r.set_viewmodel_model(2, m);
+            }
+            if let Some(m) = models.rpg_fp {
+                r.set_viewmodel_model(3, m);
+            }
             Some(r)
+        }
+    }
+
+    /// Inject a real loaded `.obj` soldier model. When `None` the procedural
+    /// `push_soldier` geometry is used instead (legacy fallback, not a cube).
+    pub fn set_soldier_model(&mut self, model: Model) {
+        self.soldier_model = Some(model);
+    }
+
+    /// Inject a real loaded `.obj` viewmodel for a `WeaponKind` index.
+    pub fn set_viewmodel_model(&mut self, idx: usize, model: Model) {
+        if idx < self.viewmodel_models.len() {
+            self.viewmodel_models[idx] = Some(model);
         }
     }
 
@@ -630,7 +687,7 @@ impl Renderer {
         let high_detail = game.settings.graphics != GraphicsPreset::Low;
 
         unsafe {
-            let gl = &self.gl;
+            let gl = self.gl; // Copy of the function-pointer table, avoids borrowing `self`
             (gl.glViewport)(0, 0, width, height);
             (gl.glClearColor)(0.46, 0.50, 0.52, 1.0);
             (gl.glClear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -681,7 +738,7 @@ impl Renderer {
                 (gl.glUniform1f)(self.u_lint[i], lights[i].2);
             }
 
-            bind_vert3d_layout(gl, self.vbo_static);
+            bind_vert3d_layout(&gl, self.vbo_static);
             for b in &self.static_batches {
                 let tid = b.tex_id as usize;
                 (gl.glActiveTexture)(GL_TEXTURE0);
@@ -690,7 +747,7 @@ impl Renderer {
                 (gl.glBindTexture)(GL_TEXTURE_2D, self.normal_tex[tid]);
                 (gl.glDrawArrays)(GL_TRIANGLES, b.start, b.count);
             }
-            bind_vert3d_layout(gl, self.vbo_dyn);
+            bind_vert3d_layout(&gl, self.vbo_dyn);
             for b in &self.dyn_batches {
                 let tid = b.tex_id as usize;
                 (gl.glActiveTexture)(GL_TEXTURE0);
@@ -708,9 +765,11 @@ impl Renderer {
                     push_prop(&mut self.verts_3d, prop, game.real_time);
                 }
             }
-            for bot in &game.bots {
-                if in_view(cam_eye, cam_fwd, bot.pos, gp.draw_distance, 0.30) {
-                    push_soldier(&mut self.verts_3d, bot, high_detail);
+            if self.soldier_model.is_none() {
+                for bot in &game.bots {
+                    if in_view(cam_eye, cam_fwd, bot.pos, gp.draw_distance, 0.30) {
+                        push_soldier(&mut self.verts_3d, bot, high_detail);
+                    }
                 }
             }
             for p in &game.projectiles {
@@ -736,6 +795,24 @@ impl Renderer {
                 }
             }
             self.flush_3d();
+
+            // 3b. Real .obj soldier models (separate draw calls so props are not clobbered)
+            if let Some(ref model) = self.soldier_model {
+                // Tactical fabric (matte) with slight metallic on helmet/vest gear.
+                (gl.glUniform1f)(self.u_roughness, 0.72);
+                (gl.glUniform1f)(self.u_metallic, 0.06);
+                (gl.glUniform1f)(self.u_use_tex, 0.0); // vertex colours until textures are bundled
+                for bot in &game.bots {
+                    if in_view(cam_eye, cam_fwd, bot.pos, gp.draw_distance, 0.30) {
+                        let death_tilt = bot.death_anim * std::f32::consts::FRAC_PI_2;
+                        let flinch_back = (bot.flinch_timer * 5.0).clamp(0.0, 1.0) * 0.22;
+                        let mat = Mat4::translation(bot.pos + Vec3::new(0.0, bot.death_anim * 0.14, 0.0))
+                            .mul(Mat4::rotate_y(bot.yaw))
+                            .mul(Mat4::rotate_x(-death_tilt - flinch_back));
+                        draw_model(&gl, self.prog_3d, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat);
+                    }
+                }
+            }
 
             // 4. Unlit Alpha FX: Grounded shadows, Bullet holes, Tracers, Particles, Muzzle flashes
             (gl.glEnable)(GL_BLEND);
@@ -796,22 +873,70 @@ impl Renderer {
                 (gl.glUniform3f)(self.u_cam_pos, 0.0, 0.0, 0.0);
                 (gl.glUniform1f)(self.u_fog_density, 0.0);
 
-                self.verts_3d.clear();
-                push_viewmodel(
-                    &mut self.verts_3d,
-                    game.loadout.active,
-                    game.ads_blend,
-                    game.weapon_bob,
-                    game.recoil_kick,
-                    game.loadout.reload_progress(),
-                    game.loadout.is_reloading(),
-                    game.pump_anim,
-                    game.loadout.switch_timer,
-                    game.sprint_blend,
-                    game.lean_blend,
-                    game.loadout.current().mag,
-                );
-                self.flush_3d();
+                let weapon_idx = crate::ballistics::Loadout::idx(game.loadout.active);
+                let vm_model = self.viewmodel_models[weapon_idx].as_ref();
+                if let Some(model) = vm_model {
+                    // Replicate the viewmodel bob/ADS/recoil transform from
+                    // geometry::push_viewmodel so the real model sits in the
+                    // same screen space as the procedural one.
+                    let ads = game.ads_blend;
+                    let bob = game.weapon_bob;
+                    let is_reloading = game.loadout.is_reloading();
+                    let rp = game.loadout.reload_progress();
+                    let st = game.loadout.switch_timer;
+                    let bob_x = bob.cos() * 0.011 * (1.0 - ads * 0.86);
+                    let bob_y = (bob * 2.0).sin().abs() * 0.013 * (1.0 - ads * 0.86);
+                    let rel_sin = if is_reloading {
+                        (rp * std::f32::consts::PI).sin()
+                    } else {
+                        0.0
+                    };
+                    let sw_drop = (st / 0.24).clamp(0.0, 1.0) * 0.26;
+                    let kick_z = game.recoil_kick * 0.13;
+                    let kick_p = game.recoil_kick * 0.28;
+                    let (base_x, base_y, base_z) = match game.loadout.active {
+                        crate::ballistics::WeaponKind::M4a1 => (0.0, -0.142, -0.32),
+                        crate::ballistics::WeaponKind::Acr => (0.0, -0.146, -0.33),
+                        crate::ballistics::WeaponKind::Shotgun => (0.0, -0.15, -0.34),
+                        crate::ballistics::WeaponKind::Rpg => (0.04, -0.12, -0.32),
+                    };
+                    let pos = Vec3::new(
+                        base_x + bob_x - game.sprint_blend * 0.08 + game.lean_blend * 0.03,
+                        base_y - bob_y - rel_sin * 0.12 - sw_drop - game.sprint_blend * 0.04,
+                        base_z + kick_z,
+                    );
+                    let mat = Mat4::translation(pos)
+                        .mul(Mat4::rotate_y(game.sprint_blend * 0.42))
+                        .mul(Mat4::rotate_x(kick_p - rel_sin * 0.38 - game.sprint_blend * 0.18))
+                        .mul(Mat4::rotate_z(rel_sin * 0.28 - game.lean_blend * 0.14 + game.sprint_blend * 0.22));
+                    // Gun metal: metallic receiver/barrel, rougher polymer/furniture.
+                    let (rough, met) = match game.loadout.active {
+                        crate::ballistics::WeaponKind::Shotgun => (0.55, 0.30),
+                        crate::ballistics::WeaponKind::Rpg => (0.60, 0.25),
+                        _ => (0.40, 0.55),
+                    };
+                    (gl.glUniform1f)(self.u_roughness, rough);
+                    (gl.glUniform1f)(self.u_metallic, met);
+                    (gl.glUniform1f)(self.u_use_tex, 0.0); // vertex colours until textures are bundled
+                    draw_model(&gl, self.prog_3d, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat);
+                } else {
+                    self.verts_3d.clear();
+                    push_viewmodel(
+                        &mut self.verts_3d,
+                        game.loadout.active,
+                        game.ads_blend,
+                        game.weapon_bob,
+                        game.recoil_kick,
+                        game.loadout.reload_progress(),
+                        game.loadout.is_reloading(),
+                        game.pump_anim,
+                        game.loadout.switch_timer,
+                        game.sprint_blend,
+                        game.lean_blend,
+                        game.loadout.current().mag,
+                    );
+                    self.flush_3d();
+                }
 
                 if game.player_muzzle_flash > 0.0 {
                     (gl.glEnable)(GL_BLEND);
@@ -1475,6 +1600,34 @@ unsafe fn compile_program(gl: &Gl, vs_src: &str, fs_src: &str, attribs: &[(GLuin
         return None;
     }
     Some(prog)
+}
+
+/// Draw a loaded `.obj` model, transforming object-space vertices to world
+/// space by `transform`. Uses the vertex colour baked from the `.mtl` diffuse;
+/// roughness/metallic uniforms are set by the caller before drawing.
+unsafe fn draw_model(
+    gl: &Gl,
+    prog_3d: GLuint,
+    verts: &mut Vec<Vert3D>,
+    vbo: GLuint,
+    model: &Model,
+    transform: &Mat4,
+) {
+    (gl.glUseProgram)(prog_3d);
+    bind_vert3d_layout(gl, vbo);
+    verts.clear();
+    transform_model_vertices(model, transform, verts);
+    if verts.is_empty() {
+        return;
+    }
+    (gl.glBindBuffer)(GL_ARRAY_BUFFER, vbo);
+    (gl.glBufferData)(
+        GL_ARRAY_BUFFER,
+        (verts.len() * std::mem::size_of::<Vert3D>()) as GLsizeiptr,
+        verts.as_ptr() as *const c_void,
+        GL_DYNAMIC_DRAW,
+    );
+    (gl.glDrawArrays)(GL_TRIANGLES, 0, verts.len() as GLsizei);
 }
 
 unsafe fn bind_vert3d_layout(gl: &Gl, vbo: GLuint) {

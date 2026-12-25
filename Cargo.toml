@@ -1,6 +1,6 @@
 [package]
 name = "mw3rust"
-version = "2.0.4"
+version = "2.1.0"
 edition = "2021"
 authors = ["uknwme5", "@dumxib"]
 description = "MW3rust - lightweight 3D tactical FPS inspired by Modern Warfare 3 in pure Rust"
@@ -15,6 +15,12 @@ crate-type = ["cdylib", "rlib"]
 [[bin]]
 name = "mw3rust-sim"
 path = "src/bin/desktop.rs"
+
+[dependencies]
+# Lightweight .obj / .mtl loader (no GPU dependencies, ARM64-friendly).
+# Used for the real 3D model pipeline (soldiers, weapons, hands) per the
+# "REAL 3D MODELS" directive. Models live in assets/models/.
+tobj = "4.0.5"
 
 [profile.release]
 opt-level = "z"

@@ -351,25 +351,30 @@ fn gen_asphalt(seed: u32) -> Vec<u8> {
     buf
 }
 
+/// Weathered grey/beige concrete slabs with subtle vertical grime streaks and
+/// fine hairline cracks. Replaced the old squiggly brown-dot plaster used on
+/// Zone 3 safehouse walls (v2.0.4) with a clean, realistic urban military wall.
 fn gen_plaster(seed: u32) -> Vec<u8> {
     let mut buf = vec![0u8; TEX_SIZE * TEX_SIZE * 4];
+    // Base concrete: light grey/beige.
+    let base_r = 178.0;
+    let base_g = 174.0;
+    let base_b = 168.0;
     for y in 0..TEX_SIZE {
-        let damp_bot = (y as f32 / TEX_SIZE as f32).powf(2.5) * 32.0;
         for x in 0..TEX_SIZE {
-            let n = fbm(x as f32 / 16.0, y as f32 / 16.0, 8, seed);
-            let peel = value_noise(x as f32 / 10.0, y as f32 / 10.0, 12, seed + 61);
-            if peel > 0.72 {
-                // Exposed underlying brick/concrete patch
-                let r = 112.0 + (n - 0.5) * 24.0 - damp_bot * 0.5;
-                let g = 96.0 + (n - 0.5) * 20.0 - damp_bot * 0.5;
-                let b = 82.0 + (n - 0.5) * 18.0 - damp_bot * 0.5;
-                px(&mut buf, x, y, r, g, b);
-            } else {
-                let r = 166.0 + (n - 0.5) * 28.0 - damp_bot;
-                let g = 160.0 + (n - 0.5) * 26.0 - damp_bot;
-                let b = 148.0 + (n - 0.5) * 24.0 - damp_bot;
-                px(&mut buf, x, y, r, g, b);
-            }
+            let n = fbm(x as f32 / 14.0, y as f32 / 14.0, 6, seed);
+            let crack = value_noise(x as f32 / 6.0, y as f32 / 6.0, 9, seed + 7);
+            // Vertical grime streaks running down the wall.
+            let streak = ((x as f32 / 52.0).sin() * 0.5 + 0.5)
+                * ((y as f32 / TEX_SIZE as f32) * 0.45)
+                * (if value_noise(x as f32 / 3.0, y as f32 / 3.0, 5, seed + 13) > 0.6 { 1.0 } else { 0.0 });
+            // Fine hairline cracks (subtle darker lines).
+            let hairline = if crack > 0.88 || crack < 0.04 { 0.45 } else { 0.0 };
+            let dark = streak * 22.0 + hairline * 30.0;
+            let r = (base_r + (n - 0.5) * 14.0 - dark).clamp(0.0, 255.0);
+            let g = (base_g + (n - 0.5) * 12.0 - dark).clamp(0.0, 255.0);
+            let b = (base_b + (n - 0.5) * 10.0 - dark).clamp(0.0, 255.0);
+            px(&mut buf, x, y, r, g, b);
         }
     }
     buf
