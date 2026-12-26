@@ -1048,7 +1048,7 @@ impl Renderer {
 
             // Shadow sampling uniforms for the main pass.
             let shadow_active = light_vp.is_some();
-            (gl.glUniform1i)(self.u_shadow_enable, if shadow_active { 1 } else { 0 });
+            (gl.glUniform1f)(self.u_shadow_enable, if shadow_active { 1.0 } else { 0.0 });
             if shadow_active {
                 if let Some(ref lvp) = light_vp {
                     (gl.glUniformMatrix4fv)(self.u_shadow_mvp, 1, 0, lvp.0.as_ptr());
@@ -1266,7 +1266,8 @@ impl Renderer {
                     let mat = Mat4::translation(pos)
                         .mul(Mat4::rotate_y(game.sprint_blend * 0.42))
                         .mul(Mat4::rotate_x(kick_p - rel_sin * 0.38 - game.sprint_blend * 0.18))
-                        .mul(Mat4::rotate_z(rel_sin * 0.28 - game.lean_blend * 0.14 + game.sprint_blend * 0.22));
+                        .mul(Mat4::rotate_z(rel_sin * 0.28 - game.lean_blend * 0.14 + game.sprint_blend * 0.22))
+                        .mul(Mat4::scale(Vec3::new(VIEWMODEL_SCALE, VIEWMODEL_SCALE, VIEWMODEL_SCALE)));
                     draw_model_materials(
                         &gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat,
                         &mu, &self.model_textures, VIEWMODEL_ALBEDO_GAIN, VIEWMODEL_FILL,
@@ -1297,7 +1298,7 @@ impl Renderer {
                     self.verts_3d.clear();
                     // Real model: flash sits at the muzzle of the shifted gun.
                     let (mx, my, mz) = if has_vm_model {
-                        (vm_x, vm_y + 0.01, vm_z - 0.80)
+                        (vm_x, vm_y + 0.01, vm_z - 0.84 * VIEWMODEL_SCALE)
                     } else {
                         (lerp(0.22, 0.0, game.ads_blend), lerp(-0.18, -0.09, game.ads_blend), -0.82)
                     };
@@ -2018,20 +2019,23 @@ const ENEMY_FILL: f32 = 0.22;
 const VIEWMODEL_ALBEDO_GAIN: f32 = 4.0;
 const VIEWMODEL_FILL: f32 = 0.32;
 const MODEL_TINT_MAX: f32 = 2.2;
+/// Uniform scale applied to real .obj viewmodels (models are ~1.1 m long with
+/// forearms; scaling keeps them from filling the screen or clipping geometry).
+const VIEWMODEL_SCALE: f32 = 0.85;
 
 /// Camera-space rest position of the real .obj viewmodel. Hip-fire is shifted
 /// right (+X) and down (-Y) from the ADS pose, matching geometry::push_viewmodel.
 fn viewmodel_rest_pos(kind: WeaponKind, ads: f32) -> (f32, f32, f32) {
-    const HIP_SHIFT_X: f32 = 0.12;
-    const HIP_SHIFT_Y: f32 = -0.05;
-    let (ax, ay, az) = match kind {
-        WeaponKind::M4a1 => (0.0, -0.142, -0.32),
-        WeaponKind::Acr => (0.0, -0.146, -0.33),
-        WeaponKind::Shotgun => (0.0, -0.15, -0.34),
-        WeaponKind::Rpg => (0.04, -0.12, -0.32),
+    // (hip pose, ADS pose) in camera space. Hip-fire sits lower-right and well
+    // in front of the near plane; ADS centres the optic just under the crosshair.
+    let ((hx, hy, hz), (ax, ay, az)) = match kind {
+        WeaponKind::M4a1 => ((0.17, -0.19, -0.52), (0.0, -0.118, -0.46)),
+        WeaponKind::Acr => ((0.17, -0.19, -0.52), (0.0, -0.122, -0.46)),
+        WeaponKind::Shotgun => ((0.17, -0.17, -0.52), (0.0, -0.075, -0.46)),
+        WeaponKind::Rpg => ((0.17, -0.17, -0.50), (0.0, -0.125, -0.46)),
     };
-    let hip = 1.0 - clamp(ads, 0.0, 1.0);
-    (ax + HIP_SHIFT_X * hip, ay + HIP_SHIFT_Y * hip, az)
+    let t = clamp(ads, 0.0, 1.0);
+    (lerp(hx, ax, t), lerp(hy, ay, t), lerp(hz, az, t))
 }
 
 struct ModelUniforms {
@@ -2109,6 +2113,8 @@ unsafe fn draw_model_materials(
     (gl.glUniform1f)(u.fill, 0.0);
     (gl.glUniform1f)(u.roughness, 0.85);
     (gl.glUniform1f)(u.metallic, 0.0);
+    // Unlit FX drawn afterwards must not sample the last bound model texture.
+    (gl.glUniform1f)(u.use_tex, 0.0);
 }
 
 /// Draw a loaded `.obj` model into the shadow map pass (aPos only).
