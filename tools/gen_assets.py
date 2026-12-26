@@ -185,17 +185,20 @@ class Mesh:
         for r in range(rings):
             for s in range(segs):
                 sn = (s + 1) % segs
-                # South-to-north orientation check: outward normals
-                a = grid[r][s]
-                b = grid[r + 1][s]
-                c = grid[r + 1][sn]
-                d = grid[r][sn]
+                a = grid[r][s]       # top ring, theta s
+                b = grid[r + 1][s]   # bottom ring, theta s
+                c = grid[r + 1][sn]  # bottom ring, theta s+1
+                d = grid[r][sn]      # top ring, theta s+1
+                # Outward-facing winding: (s, theta) -> (s+1, theta) -> (s+1, theta+1)
+                # progresses clockwise when viewed from outside, so order a,d,c,b.
                 if r == 0:
-                    self.tri(a, c, d, mat)
+                    # North pole: a and d coincide; use the upper cap triangle only.
+                    self.tri(a, c, b, mat)
                 elif r == rings - 1:
-                    self.tri(a, b, c, mat)
+                    # South pole: b and c coincide; avoid zero-area triangle.
+                    self.tri(a, d, c, mat)
                 else:
-                    self.quad(a, b, c, d, mat)
+                    self.quad(a, d, c, b, mat)
 
     def write_obj(self, path: Path, name: str):
         lines = [f"# MW3rust original generated asset: {name}", f"o {name}"]
@@ -220,18 +223,22 @@ class Mesh:
 
 # name -> (Kd diffuse, Ks specular, albedo file, normal file)
 MATERIALS: dict[str, tuple[tuple[float, float, float], tuple[float, float, float], str, str]] = {
-    "uniform":   ((0.22, 0.25, 0.20), (0.02, 0.02, 0.02), "soldier_albedo.png", "soldier_normal.png"),
-    "vest":      ((0.26, 0.27, 0.21), (0.04, 0.04, 0.04), "soldier_albedo.png", "soldier_normal.png"),
-    "helmet":    ((0.18, 0.20, 0.17), (0.10, 0.10, 0.10), "soldier_albedo.png", "soldier_normal.png"),
-    "skin":      ((0.62, 0.47, 0.36), (0.01, 0.01, 0.01), "soldier_albedo.png", "soldier_normal.png"),
-    "leather":   ((0.14, 0.12, 0.10), (0.05, 0.05, 0.05), "soldier_albedo.png", "soldier_normal.png"),
-    "gunmetal":  ((0.14, 0.15, 0.16), (0.65, 0.65, 0.65), "weapon_albedo.png", "weapon_normal.png"),
-    "polymer":   ((0.18, 0.19, 0.17), (0.08, 0.08, 0.08), "weapon_albedo.png", "weapon_normal.png"),
-    "tan_poly":  ((0.42, 0.36, 0.27), (0.06, 0.06, 0.06), "weapon_albedo.png", "weapon_normal.png"),
-    "wood":      ((0.33, 0.20, 0.11), (0.04, 0.04, 0.04), "weapon_albedo.png", "weapon_normal.png"),
-    "optic":     ((0.08, 0.14, 0.16), (0.55, 0.55, 0.55), "weapon_albedo.png", "weapon_normal.png"),
-    "glove":     ((0.12, 0.12, 0.11), (0.02, 0.02, 0.02), "weapon_albedo.png", "weapon_normal.png"),
-    "olive":     ((0.24, 0.27, 0.19), (0.12, 0.12, 0.12), "prop_albedo.png", "prop_normal.png"),
+    # Enemy cloth/armour uses a neutral woven albedo so Kd controls the palette:
+    # warm olive fatigues, khaki plate carrier, dark ranger helmet, natural skin.
+    "uniform":   ((0.32, 0.36, 0.25), (0.02, 0.02, 0.02), "soldier_albedo.png", "soldier_normal.png"),
+    "vest":      ((0.44, 0.38, 0.27), (0.04, 0.04, 0.04), "soldier_albedo.png", "soldier_normal.png"),
+    "helmet":    ((0.26, 0.30, 0.23), (0.10, 0.10, 0.10), "soldier_albedo.png", "soldier_normal.png"),
+    "skin":      ((0.72, 0.54, 0.42), (0.01, 0.01, 0.01), "soldier_albedo.png", "soldier_normal.png"),
+    "leather":   ((0.22, 0.18, 0.14), (0.05, 0.05, 0.05), "soldier_albedo.png", "soldier_normal.png"),
+    "gunmetal":  ((0.18, 0.19, 0.20), (0.65, 0.65, 0.65), "weapon_albedo.png", "weapon_normal.png"),
+    "polymer":   ((0.22, 0.23, 0.21), (0.08, 0.08, 0.08), "weapon_albedo.png", "weapon_normal.png"),
+    "tan_poly":  ((0.46, 0.39, 0.29), (0.06, 0.06, 0.06), "weapon_albedo.png", "weapon_normal.png"),
+    "wood":      ((0.36, 0.22, 0.12), (0.04, 0.04, 0.04), "weapon_albedo.png", "weapon_normal.png"),
+    "optic":     ((0.09, 0.16, 0.18), (0.55, 0.55, 0.55), "weapon_albedo.png", "weapon_normal.png"),
+    "glove":     ((0.20, 0.19, 0.17), (0.02, 0.02, 0.02), "weapon_albedo.png", "weapon_normal.png"),
+    "sleeve":    ((0.25, 0.29, 0.20), (0.02, 0.02, 0.02), "weapon_albedo.png", "weapon_normal.png"),
+    "cuff":      ((0.17, 0.19, 0.15), (0.03, 0.03, 0.03), "weapon_albedo.png", "weapon_normal.png"),
+    "olive":     ((0.30, 0.34, 0.24), (0.12, 0.12, 0.12), "prop_albedo.png", "prop_normal.png"),
     "sandbag":   ((0.52, 0.47, 0.36), (0.01, 0.01, 0.01), "prop_albedo.png", "prop_normal.png"),
     "rust":      ((0.42, 0.22, 0.14), (0.22, 0.22, 0.22), "prop_albedo.png", "prop_normal.png"),
 }
@@ -270,16 +277,20 @@ def generate_texture(name: str, size: int, seed: int, base: tuple[int, int, int]
                 + math.sin((x + y) * 0.21) * 0.25
                 + math.sin(x * 0.41) * math.sin(y * 0.37) * 0.15
             )
-            h = 0.5 + wave * 0.35 + n1 * 0.12
             if detail == "weave":
-                weave = ((x // 3 + y // 3) % 2) * 0.14 - 0.07
-                h += weave
-            elif detail == "brushed":
-                h += math.sin(y * 1.7) * 0.12 + math.sin(x * 0.03) * 0.08
-            elif detail == "burlap":
-                h += ((x // 2) % 2) * 0.1 - ((y // 2) % 2) * 0.1
-            elif detail == "grit":
-                h += (rng.random() - 0.5) * 0.22
+                # Keep tactical cloth calm: low-frequency folds + fine structured
+                # weave, without per-pixel white noise that shimmers as stripes.
+                h = 0.5 + wave * 0.16 + n1 * 0.025
+                warp = math.sin(x * 0.21) * 0.5 + math.sin(y * 0.19 + 1.7) * 0.5
+                h += (((x + int(warp * 2)) // 4 + y // 4) % 2) * 0.06 - 0.03
+            else:
+                h = 0.5 + wave * 0.35 + n1 * 0.12
+                if detail == "brushed":
+                    h += math.sin(y * 1.7) * 0.12 + math.sin(x * 0.03) * 0.08
+                elif detail == "burlap":
+                    h += ((x // 2) % 2) * 0.1 - ((y // 2) % 2) * 0.1
+                elif detail == "grit":
+                    h += (rng.random() - 0.5) * 0.22
             h = max(0.0, min(1.0, h))
             hp[x, y] = int(h * 255)
             shade = 0.78 + h * 0.38
@@ -318,12 +329,13 @@ def generate_texture(name: str, size: int, seed: int, base: tuple[int, int, int]
 
 def build_soldier() -> Mesh:
     m = Mesh()
-    # Boots & lower legs
+    # Boots & lower legs (soles sit exactly on y = 0)
     for sx in (-1.0, 1.0):
         hx = sx * 0.135
-        # Combat boot (sole + upper)
-        m.box((hx, 0.055, -0.035), (0.15, 0.11, 0.30), "leather")
-        m.box((hx, 0.025, -0.035), (0.16, 0.05, 0.31), "vest")
+        # Combat boot (upper, toe cap, sole)
+        m.box((hx, 0.070, -0.035), (0.15, 0.095, 0.28), "leather")
+        m.sphere((hx, 0.075, -0.175), (0.078, 0.060, 0.085), "leather", 6, 10)
+        m.box((hx, 0.025, -0.035), (0.16, 0.05, 0.31), "leather")
         # Shin / calf
         m.cylinder((hx, 0.10, 0.0), (hx, 0.49, 0.01), 0.072, 0.084, 12, "uniform")
         # Knee pad
@@ -335,7 +347,7 @@ def build_soldier() -> Mesh:
         # Belt strap
         m.box((hx, 0.92, 0.01), (0.17, 0.055, 0.17), "leather")
 
-    # Pelvis & torso
+    # Pelvis, hips & torso
     m.box((0.0, 0.98, 0.01), (0.35, 0.16, 0.22), "uniform")
     m.box((0.0, 1.20, 0.0), (0.40, 0.38, 0.24), "uniform")
     # Plate carrier with front & rear ballistic plates
@@ -349,16 +361,21 @@ def build_soldier() -> Mesh:
     m.box((-0.17, 1.28, -0.14), (0.06, 0.12, 0.05), "leather")
     m.cylinder((-0.17, 1.34, -0.14), (-0.19, 1.58, -0.11), 0.006, 0.004, 6, "gunmetal")
     # Shoulder pads
-    for sx in (-1.0, 1.0):
-        m.box((sx * 0.235, 1.38, 0.0), (0.14, 0.11, 0.20), "vest")
-        # Upper arm
-        m.cylinder((sx * 0.25, 1.36, 0.0), (sx * 0.27, 1.12, -0.10), 0.070, 0.058, 12, "uniform")
-        # Elbow pad
-        m.sphere((sx * 0.27, 1.11, -0.11), (0.062, 0.062, 0.055), "leather", 6, 10)
-        # Forearm angled forward to grip rifle
-        m.cylinder((sx * 0.27, 1.12, -0.11), (sx * 0.17, 1.10, -0.36), 0.055, 0.045, 12, "uniform")
-        # Tactical glove
-        m.box((sx * 0.15, 1.09, -0.39), (0.075, 0.075, 0.095), "glove")
+    for sx in (-1.2, 1.2):
+        m.box((sx * 0.205, 1.385, 0.0), (0.15, 0.105, 0.21), "vest")
+
+    # Arms wrapped around the rifle: right (+X) hand on pistol grip,
+    # left (-X) hand supporting the handguard.  Connected shoulder -> elbow -> glove.
+    # Right arm
+    m.cylinder((0.235, 1.35, 0.0), (0.245, 1.14, -0.08), 0.070, 0.058, 12, "uniform")
+    m.sphere((0.245, 1.13, -0.095), (0.060, 0.060, 0.055), "leather", 6, 10)
+    m.cylinder((0.245, 1.13, -0.095), (0.045, 1.085, -0.215), 0.055, 0.044, 12, "uniform")
+    m.box((0.025, 1.060, -0.235), (0.078, 0.082, 0.090), "glove")
+    # Left arm
+    m.cylinder((-0.235, 1.35, 0.0), (-0.255, 1.17, -0.15), 0.070, 0.058, 12, "uniform")
+    m.sphere((-0.255, 1.16, -0.165), (0.060, 0.060, 0.055), "leather", 6, 10)
+    m.cylinder((-0.255, 1.16, -0.165), (-0.035, 1.115, -0.470), 0.055, 0.044, 12, "uniform")
+    m.box((-0.020, 1.110, -0.485), (0.080, 0.080, 0.100), "glove")
 
     # Neck & balaclava
     m.cylinder((0.0, 1.41, 0.0), (0.0, 1.53, 0.0), 0.075, 0.070, 12, "leather")
@@ -382,7 +399,8 @@ def build_soldier() -> Mesh:
     m.cylinder((0.0, 1.135, -0.42), (0.0, 1.135, -0.74), 0.016, 0.014, 10, "gunmetal")
     m.box((0.0, 1.12, -0.50), (0.055, 0.065, 0.20), "polymer")
     m.box((0.0, 1.07, -0.31), (0.040, 0.14, 0.055), "gunmetal", rot=(0.22, 0, 0))
-    m.box((0.0, 1.13, -0.16), (0.045, 0.09, 0.16), "polymer")
+    m.box((0.0, 1.055, -0.225), (0.040, 0.115, 0.050), "polymer", rot=(-0.22, 0, 0))
+    m.box((0.0, 1.13, -0.16), (0.045, 0.09, 0.14), "polymer")
     m.box((0.0, 1.20, -0.30), (0.035, 0.045, 0.085), "optic")
     return m
 
@@ -396,16 +414,16 @@ def add_gloved_hands(m: Mesh, left_grip, right_grip, mat_poly="polymer"):
     # Right hand on pistol grip
     rx, ry, rz = right_grip
     m.box((rx, ry, rz), (0.075, 0.085, 0.09), "glove")
-    m.cylinder((rx + 0.015, ry - 0.055, rz + 0.30), (rx, ry, rz + 0.03), 0.055, 0.048, 10, "uniform")
-    m.cylinder((rx + 0.025, ry - 0.10, rz + 0.52), (rx + 0.015, ry - 0.055, rz + 0.30), 0.062, 0.055, 10, "uniform")
+    m.cylinder((rx + 0.015, ry - 0.055, rz + 0.30), (rx, ry, rz + 0.03), 0.055, 0.048, 10, "sleeve")
+    m.cylinder((rx + 0.025, ry - 0.10, rz + 0.52), (rx + 0.015, ry - 0.055, rz + 0.30), 0.062, 0.055, 10, "sleeve")
     # Sleeve cuff
-    m.cylinder((rx + 0.025, ry - 0.10, rz + 0.50), (rx + 0.025, ry - 0.10, rz + 0.55), 0.066, 0.066, 10, "vest")
+    m.cylinder((rx + 0.025, ry - 0.10, rz + 0.50), (rx + 0.025, ry - 0.10, rz + 0.55), 0.066, 0.066, 10, "cuff")
     # Left hand on handguard
     lx, ly, lz = left_grip
     m.box((lx, ly, lz), (0.080, 0.080, 0.105), "glove")
-    m.cylinder((lx - 0.14, ly - 0.075, lz + 0.36), (lx - 0.01, ly - 0.015, lz + 0.03), 0.052, 0.046, 10, "uniform")
-    m.cylinder((lx - 0.22, ly - 0.14, lz + 0.58), (lx - 0.14, ly - 0.075, lz + 0.36), 0.060, 0.052, 10, "uniform")
-    m.cylinder((lx - 0.22, ly - 0.14, lz + 0.56), (lx - 0.22, ly - 0.14, lz + 0.61), 0.064, 0.064, 10, "vest")
+    m.cylinder((lx - 0.14, ly - 0.075, lz + 0.36), (lx - 0.01, ly - 0.015, lz + 0.03), 0.052, 0.046, 10, "sleeve")
+    m.cylinder((lx - 0.22, ly - 0.14, lz + 0.58), (lx - 0.14, ly - 0.075, lz + 0.36), 0.060, 0.052, 10, "sleeve")
+    m.cylinder((lx - 0.22, ly - 0.14, lz + 0.56), (lx - 0.22, ly - 0.14, lz + 0.61), 0.064, 0.064, 10, "cuff")
 
 
 def build_m4a1() -> Mesh:
@@ -443,10 +461,13 @@ def build_m4a1() -> Mesh:
     m.cylinder((0, 0.0, 0.07), (0, 0.0, 0.26), 0.016, 0.016, 10, "gunmetal")
     m.box((0, -0.018, 0.23), (0.050, 0.095, 0.13), "polymer")
     m.box((0, -0.065, 0.24), (0.045, 0.035, 0.10), "polymer")
-    # Holographic optic with tinted glass & glowing reticle post
-    m.box((0, 0.085, -0.05), (0.055, 0.055, 0.085), "optic")
-    m.box((0, 0.085, -0.095), (0.048, 0.045, 0.006), "gunmetal")
-    m.box((0, 0.085, -0.055), (0.005, 0.028, 0.004), "optic")
+    # Holographic optic: open rectangular hood (keeps the target visible in ADS)
+    m.box((0, 0.056, -0.05), (0.048, 0.014, 0.090), "gunmetal")
+    for sx in (-1.0, 1.0):
+        m.box((sx * 0.024, 0.088, -0.05), (0.008, 0.058, 0.078), "gunmetal")
+    m.box((0, 0.118, -0.05), (0.056, 0.008, 0.078), "optic")
+    # Reticle post / emitter at the optical centre (y = 0.088)
+    m.box((0, 0.088, -0.070), (0.004, 0.004, 0.004), "optic")
     # Laser/light module on right rail
     m.box((0.045, 0.015, -0.30), (0.028, 0.028, 0.085), "gunmetal")
     add_gloved_hands(m, (-0.015, -0.045, -0.34), (0.0, -0.145, 0.055))
@@ -480,10 +501,13 @@ def build_acr() -> Mesh:
     m.box((0, 0.025, 0.25), (0.048, 0.030, 0.12), "tan_poly")
     m.box((0, -0.065, 0.25), (0.048, 0.030, 0.12), "tan_poly")
     m.box((0, -0.02, 0.30), (0.050, 0.115, 0.028), "tan_poly")
-    # Armored red-dot optic with hood
-    m.box((0, 0.090, -0.07), (0.065, 0.062, 0.105), "optic")
-    m.box((0, 0.090, -0.125), (0.056, 0.052, 0.008), "gunmetal")
-    m.box((0, 0.090, -0.075), (0.004, 0.004, 0.004), "optic")
+    # Armored reflex optic: open hood with tinted side/top plates
+    m.box((0, 0.062, -0.07), (0.056, 0.014, 0.105), "gunmetal")
+    for sx in (-1.0, 1.0):
+        m.box((sx * 0.028, 0.096, -0.07), (0.008, 0.062, 0.086), "optic")
+    m.box((0, 0.130, -0.07), (0.064, 0.008, 0.086), "optic")
+    # Reflex reticle emitter at the optical centre (y = 0.096)
+    m.box((0, 0.096, -0.090), (0.004, 0.004, 0.004), "gunmetal")
     add_gloved_hands(m, (-0.015, -0.045, -0.38), (0.0, -0.145, 0.055))
     return m
 
@@ -588,7 +612,7 @@ def build_oil_drum() -> Mesh:
 def main():
     print(f"Generating MW3rust original assets into {OUT}")
     # Generate 512x512 PBR-style albedo + normal textures
-    generate_texture("soldier_albedo.png", 512, 101, (96, 100, 82), "weave")
+    generate_texture("soldier_albedo.png", 512, 101, (150, 146, 138), "weave")
     generate_texture("weapon_albedo.png", 512, 202, (92, 94, 92), "brushed")
     generate_texture("prop_albedo.png", 512, 303, (120, 112, 94), "grit")
 

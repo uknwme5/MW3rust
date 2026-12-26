@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
 
+use crate::ai::Bot;
 use crate::app::{Game, Rect, Screen, SettingsTab};
 use crate::ballistics::{ProjectileKind, WeaponKind};
 use crate::config::{GraphicsPreset, HudElementId};
@@ -997,10 +998,7 @@ impl Renderer {
                 if let Some(ref model) = self.soldier_model {
                     for bot in &game.bots {
                         if in_view(cam_eye, cam_fwd, bot.pos, gp.draw_distance, 0.30) {
-                            let tilt = bot.death_anim * std::f32::consts::FRAC_PI_2;
-                            let mat = Mat4::translation(bot.pos + Vec3::new(0.0, bot.death_anim * 0.14, 0.0))
-                                .mul(Mat4::rotate_y(bot.yaw))
-                                .mul(Mat4::rotate_x(-tilt));
+                            let mat = bot_model_transform(bot, game.real_time);
                             draw_model_shadow(&gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat);
                         }
                     }
@@ -1137,11 +1135,7 @@ impl Renderer {
             if let Some(ref model) = self.soldier_model {
                 for bot in &game.bots {
                     if in_view(cam_eye, cam_fwd, bot.pos, gp.draw_distance, 0.30) {
-                        let death_tilt = bot.death_anim * std::f32::consts::FRAC_PI_2;
-                        let flinch_back = (bot.flinch_timer * 5.0).clamp(0.0, 1.0) * 0.22;
-                        let mat = Mat4::translation(bot.pos + Vec3::new(0.0, bot.death_anim * 0.14, 0.0))
-                            .mul(Mat4::rotate_y(bot.yaw))
-                            .mul(Mat4::rotate_x(-death_tilt - flinch_back));
+                        let mat = bot_model_transform(bot, game.real_time);
                         draw_model_materials(
                             &gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat,
                             &mu, &self.model_textures, ENEMY_ALBEDO_GAIN, ENEMY_FILL,
@@ -2012,12 +2006,14 @@ unsafe fn compile_program(gl: &Gl, vs_src: &str, fs_src: &str, attribs: &[(GLuin
     Some(prog)
 }
 
-/// Albedo textures average ~0.36 and Kd is already baked into vertex colour,
-/// so Kd * tex lands near black. These gains re-normalise it.
-const ENEMY_ALBEDO_GAIN: f32 = 3.2;
-const ENEMY_FILL: f32 = 0.22;
-const VIEWMODEL_ALBEDO_GAIN: f32 = 4.0;
-const VIEWMODEL_FILL: f32 = 0.32;
+/// Albedo textures average ~0.36-0.55 and Kd is already baked into vertex
+/// colour, so Kd * tex lands too dark. These gains re-normalise it: the enemy
+/// palette stays readable olive/khaki against grey road and walls, and the
+/// viewmodel finishes never crush to black.
+const ENEMY_ALBEDO_GAIN: f32 = 3.4;
+const ENEMY_FILL: f32 = 0.34;
+const VIEWMODEL_ALBEDO_GAIN: f32 = 4.2;
+const VIEWMODEL_FILL: f32 = 0.34;
 const MODEL_TINT_MAX: f32 = 2.2;
 /// Uniform scale applied to real .obj viewmodels (models are ~1.1 m long with
 /// forearms; scaling keeps them from filling the screen or clipping geometry).
@@ -2027,15 +2023,47 @@ const VIEWMODEL_SCALE: f32 = 0.85;
 /// right (+X) and down (-Y) from the ADS pose, matching geometry::push_viewmodel.
 fn viewmodel_rest_pos(kind: WeaponKind, ads: f32) -> (f32, f32, f32) {
     // (hip pose, ADS pose) in camera space. Hip-fire sits lower-right and well
-    // in front of the near plane; ADS centres the optic just under the crosshair.
+    // in front of the near plane; ADS raises the sight line onto screen centre
+    // (optic centre local Y * VIEWMODEL_SCALE) so every weapon points at the
+    // crosshair through the full smooth ADS blend.
     let ((hx, hy, hz), (ax, ay, az)) = match kind {
-        WeaponKind::M4a1 => ((0.17, -0.19, -0.52), (0.0, -0.118, -0.46)),
-        WeaponKind::Acr => ((0.17, -0.19, -0.52), (0.0, -0.122, -0.46)),
-        WeaponKind::Shotgun => ((0.17, -0.17, -0.52), (0.0, -0.075, -0.46)),
-        WeaponKind::Rpg => ((0.17, -0.17, -0.50), (0.0, -0.125, -0.46)),
+        WeaponKind::M4a1 => ((0.17, -0.19, -0.52), (0.0, -0.075, -0.46)),
+        WeaponKind::Acr => ((0.17, -0.19, -0.52), (0.0, -0.082, -0.46)),
+        WeaponKind::Shotgun => ((0.17, -0.17, -0.52), (0.0, -0.041, -0.46)),
+        WeaponKind::Rpg => ((0.17, -0.17, -0.50), (0.0, -0.081, -0.46)),
     };
     let t = clamp(ads, 0.0, 1.0);
     (lerp(hx, ax, t), lerp(hy, ay, t), lerp(hz, az, t))
+}
+
+/// Grounded, animated transform for real `.obj` enemy soldiers. Origin of the
+/// mesh is between the soles (y = 0) so feet stay planted on the road:
+/// idle sways gently, walking adds a small upward step lift and yaw sway,
+/// crouch squashes toward the feet (never through them), and the death fall
+/// rotates backward with a lift that keeps the back/stock above ground.
+fn bot_model_transform(bot: &Bot, real_time: f32) -> Mat4 {
+    let death = clamp(bot.death_anim, 0.0, 1.0);
+    let alive = 1.0 - death;
+    let death_tilt = death * std::f32::consts::FRAC_PI_2;
+    let flinch_back = (bot.flinch_timer * 5.0).clamp(0.0, 1.0) * 0.16 * alive;
+    let tilt = death_tilt + flinch_back;
+    let phase = real_time * 1.65 + bot.id as f32 * 0.73;
+    let idle = phase.sin() * 0.008 * (1.0 - bot.aim_blend * 0.6) * alive;
+    let walk = bot.walk_phase.sin() * bot.move_blend * alive;
+    let step_lift = (bot.walk_phase * 2.0).sin().abs() * bot.move_blend * 0.018 * alive;
+    let idle_lift = phase.sin().max(0.0) * 0.0025 * alive;
+    let tilt_lift = tilt.sin().abs() * 0.16;
+    let crouch = bot.crouch_blend * alive;
+    let y_scale = 1.0 - crouch * 0.22;
+    let yaw = bot.yaw
+        + walk * 0.05
+        + idle * 0.35
+        + (phase * 0.5).sin() * bot.aim_blend * 0.006 * alive;
+    let pos = bot.pos + Vec3::new(idle + walk * 0.012, step_lift + idle_lift + tilt_lift, 0.0);
+    Mat4::translation(pos)
+        .mul(Mat4::rotate_y(yaw))
+        .mul(Mat4::rotate_x(tilt))
+        .mul(Mat4::scale(Vec3::new(1.0, y_scale, 1.0)))
 }
 
 struct ModelUniforms {

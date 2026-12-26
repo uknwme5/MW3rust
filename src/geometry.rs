@@ -256,13 +256,17 @@ pub fn push_ellipsoid(
 /// shoulder pads, cylindrical limbs, gloves, kneepads, boots, rifle & skeletal animation.
 pub fn push_soldier(out: &mut Vec<Vert3D>, bot: &Bot, high_detail: bool) {
     let segs = if high_detail { 8 } else { 6 };
-    let death_tilt = bot.death_anim * std::f32::consts::FRAC_PI_2;
+    let death = bot.death_anim.clamp(0.0, 1.0);
+    let death_tilt = death * std::f32::consts::FRAC_PI_2;
     let crouch_drop = bot.crouch_blend * 0.42;
-    let flinch_back = (bot.flinch_timer * 5.0).clamp(0.0, 1.0) * 0.22;
+    let flinch_back = (bot.flinch_timer * 5.0).clamp(0.0, 1.0) * 0.16 * (1.0 - death);
+    let tilt = death_tilt + flinch_back;
+    // Lift as the body tips backward so heels/stock never sink through the road.
+    let tilt_lift = tilt.sin().abs() * 0.22;
 
-    let base = Mat4::translation(bot.pos + Vec3::new(0.0, bot.death_anim * 0.14, 0.0))
+    let base = Mat4::translation(bot.pos + Vec3::new(0.0, tilt_lift, 0.0))
         .mul(Mat4::rotate_y(bot.yaw))
-        .mul(Mat4::rotate_x(-death_tilt - flinch_back));
+        .mul(Mat4::rotate_x(tilt));
 
     let hit = bot.hit_flash > 0.0;
     let uniform = if hit { [0.95, 0.78, 0.70, 1.0] } else { [0.24, 0.27, 0.22, 1.0] };
@@ -294,7 +298,7 @@ pub fn push_soldier(out: &mut Vec<Vert3D>, bot: &Bot, high_detail: bool) {
         push_ellipsoid(out, knee, Vec3::new(0.0, 0.0, -0.068), Vec3::new(0.068, 0.072, 0.045), 3, 6, false, vest);
         push_cylinder_y(out, knee, Vec3::new(0.0, -0.21, 0.0), 0.076, 0.064, 0.40, segs, uniform_dk);
         // Combat boot
-        push_box_xform(out, knee, Vec3::new(0.0, -0.40, -0.055), Vec3::new(0.115, 0.11, 0.23), boot);
+        push_box_xform(out, knee, Vec3::new(0.0, -0.385, -0.055), Vec3::new(0.115, 0.11, 0.23), boot);
     }
 
     // Pelvis + belt pouches

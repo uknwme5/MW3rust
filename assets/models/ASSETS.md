@@ -16,9 +16,9 @@ Regenerate with: `python3 tools/gen_assets.py`
 
 | Model | Triangles | Purpose |
 | --- | --- | --- |
-| `enemy_soldier.obj` | 1,896 | Tactical soldier: helmet, goggles, NVG mount, plate carrier, MOLLE pouches, radio, articulated limbs, kneepads, boots, gloves, rifle |
-| `m4a1_fp.obj` | 972 | M4A1 Carbine + gloved hands/forearms, rail handguard, optic, curved magazine, flash hider |
-| `acr_fp.obj` | 792 | ACR 6.8 + gloved hands/forearms, FDE receiver, armored red-dot |
+| `enemy_soldier.obj` | 2,108 | Tactical soldier: helmet, goggles, NVG mount, plate carrier, MOLLE pouches, radio, articulated limbs, kneepads, boots, gloves, rifle |
+| `m4a1_fp.obj` | 996 | M4A1 Carbine + gloved hands/forearms, rail handguard, open holo optic, curved magazine, flash hider |
+| `acr_fp.obj` | 816 | ACR 6.8 + gloved hands/forearms, FDE receiver, open armored reflex optic |
 | `m870_fp.obj` | 1,068 | M870 Breacher + gloved hands/forearms, ribbed pump, shell saddle |
 | `rpg_fp.obj` | 944 | RPG-7 + gloved hands/forearms, wooden heat shield, PG-7VL warhead |
 | `sandbag_wall.obj` | 1,584 | Stacked burlap sandbag emplacement |
