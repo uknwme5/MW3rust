@@ -140,7 +140,10 @@ pub fn load_obj_from_bytes(
             });
         }
 
-        let indices: Vec<u32> = mesh.indices.iter().map(|&i| i as u32).collect();
+        // tobj returns an INDEXED mesh, but the renderer draws with
+        // glDrawArrays. Expand to a plain triangle list (also fixes winding).
+        let has_normals = norm.len() >= vertex_count * 3;
+        let (verts, indices) = expand_indexed_triangles(&verts, &mesh.indices, has_normals);
 
         meshes.push(ModelMesh {
             verts,
@@ -149,11 +152,81 @@ pub fn load_obj_from_bytes(
         });
     }
 
+    let meshes = merge_meshes_by_material(meshes);
+
     Ok(Model {
         name: obj_name.to_string(),
         meshes,
         materials,
     })
+}
+
+/// Expand an indexed triangle mesh into a flat triangle list (`indices` becomes
+/// `0..n`). Each triangle is oriented so its geometric normal agrees with the
+/// averaged vertex normals (counter-clockwise = front face), and degenerate
+/// triangles are dropped. When the OBJ has no normals, flat normals are used.
+fn expand_indexed_triangles(
+    src: &[Vert3D],
+    indices: &[u32],
+    has_normals: bool,
+) -> (Vec<Vert3D>, Vec<u32>) {
+    let mut out: Vec<Vert3D> = Vec::with_capacity(indices.len());
+    for tri in indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= src.len() || i1 >= src.len() || i2 >= src.len() {
+            continue;
+        }
+        let mut a = src[i0];
+        let mut b = src[i1];
+        let mut c = src[i2];
+        let e1 = [b.pos[0] - a.pos[0], b.pos[1] - a.pos[1], b.pos[2] - a.pos[2]];
+        let e2 = [c.pos[0] - a.pos[0], c.pos[1] - a.pos[1], c.pos[2] - a.pos[2]];
+        let g = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let g_len = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+        if g_len < 1e-9 {
+            continue;
+        }
+        if has_normals {
+            let n = [
+                a.norm[0] + b.norm[0] + c.norm[0],
+                a.norm[1] + b.norm[1] + c.norm[1],
+                a.norm[2] + b.norm[2] + c.norm[2],
+            ];
+            if g[0] * n[0] + g[1] * n[1] + g[2] * n[2] < 0.0 {
+                std::mem::swap(&mut b, &mut c);
+            }
+        } else {
+            let fnorm = [g[0] / g_len, g[1] / g_len, g[2] / g_len];
+            a.norm = fnorm;
+            b.norm = fnorm;
+            c.norm = fnorm;
+        }
+        out.push(a);
+        out.push(b);
+        out.push(c);
+    }
+    let idx: Vec<u32> = (0..out.len() as u32).collect();
+    (out, idx)
+}
+
+/// Merge sub-meshes that share a material so each model needs only one draw
+/// call (and one buffer upload) per material instead of one per `usemtl` run.
+fn merge_meshes_by_material(meshes: Vec<ModelMesh>) -> Vec<ModelMesh> {
+    let mut merged: Vec<ModelMesh> = Vec::new();
+    for m in meshes {
+        if let Some(existing) = merged.iter_mut().find(|e| e.material_id == m.material_id) {
+            let base = existing.verts.len() as u32;
+            existing.verts.extend(m.verts);
+            existing.indices.extend(m.indices.iter().map(|&i| i + base));
+        } else {
+            merged.push(m);
+        }
+    }
+    merged
 }
 
 /// Load a model from `.obj` + `.mtl` files on disk (host dev / Android assets
