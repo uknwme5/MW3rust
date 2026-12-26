@@ -277,6 +277,8 @@ uniform mediump vec3 uCamPos;
 uniform mat4 uShadowMvp;
 uniform sampler2D uShadowTex;
 uniform float uShadowEnable;
+uniform mediump float uViewModel; // 1.0 = camera-space viewmodel pass
+uniform mediump float uFill;      // extra ambient fill for loaded models
 
 uniform vec3 uLPos0;
 uniform vec3 uLCol0;
@@ -317,26 +319,33 @@ void main() {
         n = normalize(n + (tangent * nm.x + bitan * nm.y) * 0.52);
     }
 
-    vec3 sunDir = normalize(vec3(0.38, 0.82, 0.42));
+    bool vm = uViewModel > 0.5;
+    // Viewmodel normals are camera-space: use a camera-space key light.
+    vec3 sunDir = vm ? normalize(vec3(-0.40, 0.70, 0.60))
+                     : normalize(vec3(0.38, 0.82, 0.42));
     float ndl = max(dot(n, sunDir), 0.0);
     float hemi = 0.5 + 0.5 * n.y;
     // Warm-to-slate desaturated military overcast lighting
     vec3 amb = mix(vec3(0.24, 0.25, 0.24), vec3(0.48, 0.52, 0.56), hemi);
     vec3 light = amb + vec3(0.92, 0.85, 0.72) * (ndl * 0.68);
+    // Ambient fill for loaded models (enemy soldiers / viewmodel)
+    light += vec3(0.90, 0.94, 1.00) * uFill;
 
-    // Subtle corner/height AO grounding
-    float ao = clamp(0.76 + 0.24 * (vWorldPos.y * 0.6), 0.76, 1.0);
-    light *= ao;
+    if (!vm) {
+        // Subtle corner/height AO grounding
+        float ao = clamp(0.76 + 0.24 * (vWorldPos.y * 0.6), 0.76, 1.0);
+        light *= ao;
 
-    // Up to 4 bounded dynamic lights (muzzle flash, explosion, tactical lights, flare)
-    light += pointLight(vWorldPos, n, uLPos0, uLCol0, uLInt0);
-    light += pointLight(vWorldPos, n, uLPos1, uLCol1, uLInt1);
-    light += pointLight(vWorldPos, n, uLPos2, uLCol2, uLInt2);
-    light += pointLight(vWorldPos, n, uLPos3, uLCol3, uLInt3);
+        // Up to 4 bounded dynamic lights (muzzle flash, explosion, tactical lights, flare)
+        light += pointLight(vWorldPos, n, uLPos0, uLCol0, uLInt0);
+        light += pointLight(vWorldPos, n, uLPos1, uLCol1, uLInt1);
+        light += pointLight(vWorldPos, n, uLPos2, uLCol2, uLInt2);
+        light += pointLight(vWorldPos, n, uLPos3, uLCol3, uLInt3);
+    }
 
     // Directional shadow: fragment is in shadow if it is farther from the light
     // than the shadow map stores at that screen position (plus a small bias).
-    if (uShadowEnable > 0.5) {
+    if (uShadowEnable > 0.5 && !vm) {
         vec4 lsp = uShadowMvp * vec4(vWorldPos, 1.0);
         if (lsp.w > 0.01) {
             lsp /= lsp.w;
@@ -352,6 +361,9 @@ void main() {
     }
 
     vec3 rgb = tex.rgb * vCol.rgb * min(light, vec3(1.95));
+    // Pure metals have no diffuse: add a cheap sky/ground environment term.
+    vec3 envCol = mix(vec3(0.55), tex.rgb * vCol.rgb, 0.5);
+    rgb += envCol * uMetallic * (0.14 + 0.30 * hemi);
 
     // Blinn-Phong specular with metallic/roughness PBR distinction:
     //   metal    -> coloured, sharp highlight  (gun receiver, barrel, helmet)
@@ -463,6 +475,8 @@ pub struct Renderer {
     u_shadow_mvp: GLint,
     u_shadow_tex: GLint,
     u_shadow_enable: GLint,
+    u_viewmodel: GLint,
+    u_fill: GLint,
 
     prog_2d: GLuint,
     u_ortho: GLint,
@@ -613,6 +627,8 @@ impl Renderer {
             let u_shadow_mvp = uloc(prog_3d, "uShadowMvp");
             let u_shadow_tex = uloc(prog_3d, "uShadowTex");
             let u_shadow_enable = uloc(prog_3d, "uShadowEnable");
+            let u_viewmodel = uloc(prog_3d, "uViewModel");
+            let u_fill = uloc(prog_3d, "uFill");
             let u_ortho = uloc(prog_2d, "uOrtho");
 
             let mut r = Self {
@@ -636,6 +652,8 @@ impl Renderer {
                 u_shadow_mvp,
                 u_shadow_tex,
                 u_shadow_enable,
+                u_viewmodel,
+                u_fill,
                 prog_2d,
                 u_ortho,
                 // Shadow map pass state.
@@ -903,6 +921,7 @@ impl Renderer {
                 metallic: self.u_metallic,
                 tex: self.u_tex,
                 norm_tex: self.u_norm_tex,
+                fill: self.u_fill,
             };
             (gl.glViewport)(0, 0, width, height);
             (gl.glClearColor)(0.46, 0.50, 0.52, 1.0);
@@ -1125,7 +1144,7 @@ impl Renderer {
                             .mul(Mat4::rotate_x(-death_tilt - flinch_back));
                         draw_model_materials(
                             &gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat,
-                            &mu, &self.model_textures,
+                            &mu, &self.model_textures, ENEMY_ALBEDO_GAIN, ENEMY_FILL,
                         );
                     }
                 }
@@ -1148,7 +1167,7 @@ impl Renderer {
                             .mul(Mat4::scale(Vec3::new(prop.scale, prop.scale * scale, prop.scale)));
                         draw_model_materials(
                             &gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat,
-                            &mu, &self.model_textures,
+                            &mu, &self.model_textures, 1.0, 0.0,
                         );
                     }
                 }
@@ -1208,6 +1227,7 @@ impl Renderer {
                 (gl.glEnable)(GL_CULL_FACE);
                 (gl.glUniform1f)(self.u_unlit, 0.0);
                 (gl.glUniform1f)(self.u_use_tex, 0.0);
+                (gl.glUniform1f)(self.u_viewmodel, 1.0);
                 let vm_proj = Mat4::perspective(60.0f32.to_radians(), aspect, 0.05, 10.0);
                 (gl.glUniformMatrix4fv)(self.u_mvp, 1, 0, vm_proj.0.as_ptr());
                 (gl.glUniform3f)(self.u_cam_pos, 0.0, 0.0, 0.0);
@@ -1215,6 +1235,8 @@ impl Renderer {
 
                 let weapon_idx = crate::ballistics::Loadout::idx(game.loadout.active);
                 let vm_model = self.viewmodel_models[weapon_idx].as_ref();
+                let has_vm_model = vm_model.is_some();
+                let (vm_x, vm_y, vm_z) = viewmodel_rest_pos(game.loadout.active, game.ads_blend);
                 if let Some(model) = vm_model {
                     // Replicate the viewmodel bob/ADS/recoil transform from
                     // geometry::push_viewmodel so the real model sits in the
@@ -1234,12 +1256,8 @@ impl Renderer {
                     let sw_drop = (st / 0.24).clamp(0.0, 1.0) * 0.26;
                     let kick_z = game.recoil_kick * 0.13;
                     let kick_p = game.recoil_kick * 0.28;
-                    let (base_x, base_y, base_z) = match game.loadout.active {
-                        crate::ballistics::WeaponKind::M4a1 => (0.0, -0.142, -0.32),
-                        crate::ballistics::WeaponKind::Acr => (0.0, -0.146, -0.33),
-                        crate::ballistics::WeaponKind::Shotgun => (0.0, -0.15, -0.34),
-                        crate::ballistics::WeaponKind::Rpg => (0.04, -0.12, -0.32),
-                    };
+                    // Hip-fire offset (right/down) blended to ADS pose.
+                    let (base_x, base_y, base_z) = (vm_x, vm_y, vm_z);
                     let pos = Vec3::new(
                         base_x + bob_x - game.sprint_blend * 0.08 + game.lean_blend * 0.03,
                         base_y - bob_y - rel_sin * 0.12 - sw_drop - game.sprint_blend * 0.04,
@@ -1251,7 +1269,7 @@ impl Renderer {
                         .mul(Mat4::rotate_z(rel_sin * 0.28 - game.lean_blend * 0.14 + game.sprint_blend * 0.22));
                     draw_model_materials(
                         &gl, &mut self.verts_3d, self.vbo_scratch_3d, model, &mat,
-                        &mu, &self.model_textures,
+                        &mu, &self.model_textures, VIEWMODEL_ALBEDO_GAIN, VIEWMODEL_FILL,
                     );
                 } else {
                     self.verts_3d.clear();
@@ -1277,14 +1295,18 @@ impl Renderer {
                     (gl.glBlendFunc)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                     (gl.glUniform1f)(self.u_unlit, 1.0);
                     self.verts_3d.clear();
-                    let mx = lerp(0.22, 0.0, game.ads_blend);
-                    let my = lerp(-0.18, -0.09, game.ads_blend);
-                    let mz = -0.82;
+                    // Real model: flash sits at the muzzle of the shifted gun.
+                    let (mx, my, mz) = if has_vm_model {
+                        (vm_x, vm_y + 0.01, vm_z - 0.80)
+                    } else {
+                        (lerp(0.22, 0.0, game.ads_blend), lerp(-0.18, -0.09, game.ads_blend), -0.82)
+                    };
                     let s = 0.14 + game.player_muzzle_flash * 2.2;
                     push_box_simple(&mut self.verts_3d, Vec3::new(mx, my, mz), Vec3::new(s, s * 0.7, 0.08), [1.0, 0.88, 0.36, 0.95]);
                     self.flush_3d();
                     (gl.glDisable)(GL_BLEND);
                 }
+                (gl.glUniform1f)(self.u_viewmodel, 0.0);
             }
 
             // 6. 2D Tactical Glass HUD & Screens
@@ -1989,12 +2011,36 @@ unsafe fn compile_program(gl: &Gl, vs_src: &str, fs_src: &str, attribs: &[(GLuin
     Some(prog)
 }
 
+/// Albedo textures average ~0.36 and Kd is already baked into vertex colour,
+/// so Kd * tex lands near black. These gains re-normalise it.
+const ENEMY_ALBEDO_GAIN: f32 = 3.2;
+const ENEMY_FILL: f32 = 0.22;
+const VIEWMODEL_ALBEDO_GAIN: f32 = 4.0;
+const VIEWMODEL_FILL: f32 = 0.32;
+const MODEL_TINT_MAX: f32 = 2.2;
+
+/// Camera-space rest position of the real .obj viewmodel. Hip-fire is shifted
+/// right (+X) and down (-Y) from the ADS pose, matching geometry::push_viewmodel.
+fn viewmodel_rest_pos(kind: WeaponKind, ads: f32) -> (f32, f32, f32) {
+    const HIP_SHIFT_X: f32 = 0.12;
+    const HIP_SHIFT_Y: f32 = -0.05;
+    let (ax, ay, az) = match kind {
+        WeaponKind::M4a1 => (0.0, -0.142, -0.32),
+        WeaponKind::Acr => (0.0, -0.146, -0.33),
+        WeaponKind::Shotgun => (0.0, -0.15, -0.34),
+        WeaponKind::Rpg => (0.04, -0.12, -0.32),
+    };
+    let hip = 1.0 - clamp(ads, 0.0, 1.0);
+    (ax + HIP_SHIFT_X * hip, ay + HIP_SHIFT_Y * hip, az)
+}
+
 struct ModelUniforms {
     use_tex: GLint,
     roughness: GLint,
     metallic: GLint,
     tex: GLint,
     norm_tex: GLint,
+    fill: GLint,
 }
 
 /// Draw a loaded `.obj` model with per-material PBR uniforms and bundled
@@ -2007,9 +2053,18 @@ unsafe fn draw_model_materials(
     transform: &Mat4,
     u: &ModelUniforms,
     textures: &HashMap<String, (GLuint, GLuint)>,
+    albedo_gain: f32,
+    fill: f32,
 ) {
     bind_vert3d_layout(gl, vbo);
+    (gl.glUniform1f)(u.fill, fill);
     for mesh in &model.meshes {
+        let mat = mesh.material_id.and_then(|i| model.materials.get(i));
+        let tex_pair = mat
+            .and_then(|m| m.diffuse_tex.as_ref())
+            .and_then(|name| textures.get(name));
+        let gain = if tex_pair.is_some() { albedo_gain } else { 1.0 };
+
         verts.clear();
         for v in &mesh.verts {
             let p = transform.transform_point(Vec3::new(v.pos[0], v.pos[1], v.pos[2]));
@@ -2019,17 +2074,18 @@ unsafe fn draw_model_materials(
                 pos: [p.x, p.y, p.z],
                 norm: [n.x / nl, n.y / nl, n.z / nl],
                 uv: v.uv,
-                col: v.col,
+                col: [
+                    (v.col[0] * gain).min(MODEL_TINT_MAX),
+                    (v.col[1] * gain).min(MODEL_TINT_MAX),
+                    (v.col[2] * gain).min(MODEL_TINT_MAX),
+                    v.col[3],
+                ],
             });
         }
         if verts.is_empty() {
             continue;
         }
-        let mat = mesh.material_id.and_then(|i| model.materials.get(i));
         let (rough, met) = mat.map(|m| (m.roughness, m.metallic)).unwrap_or((0.6, 0.1));
-        let tex_pair = mat
-            .and_then(|m| m.diffuse_tex.as_ref())
-            .and_then(|name| textures.get(name));
         (gl.glUniform1f)(u.use_tex, if tex_pair.is_some() { 1.0 } else { 0.0 });
         (gl.glUniform1f)(u.roughness, rough);
         (gl.glUniform1f)(u.metallic, met);
@@ -2049,6 +2105,10 @@ unsafe fn draw_model_materials(
         );
         (gl.glDrawArrays)(GL_TRIANGLES, 0, verts.len() as GLsizei);
     }
+    // Restore a neutral material so metallic/fill never leak into the next draw.
+    (gl.glUniform1f)(u.fill, 0.0);
+    (gl.glUniform1f)(u.roughness, 0.85);
+    (gl.glUniform1f)(u.metallic, 0.0);
 }
 
 /// Draw a loaded `.obj` model into the shadow map pass (aPos only).
