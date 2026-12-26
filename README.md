@@ -1,4 +1,4 @@
-# MW3rust v2.2.0 — OPERATION BROKEN IRON
+# MW3rust v2.2.1 — OPERATION BROKEN IRON
 
 A lightweight, story-driven 3D tactical FPS inspired by **Modern Warfare 3 (2011)** campaign pacing and **Modern Warfare (2019)** material atmosphere, written in **pure Rust** with hardware-accelerated **OpenGL ES 3.0 / 2.0** (dynamically loaded at runtime via `dlopen`) and real-time 5-category **OpenSL ES** procedural audio.
 
