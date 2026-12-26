@@ -1,0 +1,71 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+      - name: Create temporary signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          password="$(openssl rand -hex 32)"
+          printf '%s' "$password" > "$HOME/.android/mw3rust.keystore.pass"
+          keytool -genkeypair -noprompt \
+            -storetype PKCS12 \
+            -keystore "$HOME/.android/mw3rust.keystore" \
+            -alias mw3rust \
+            -storepass "$password" \
+            -keypass "$password" \
+            -dname "CN=MW3rust CI" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000
+          unset password
+
+      - name: Build APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          ./scripts/build_apk.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mw3rust-apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
