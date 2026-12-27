@@ -1423,21 +1423,65 @@ impl Renderer {
             }
         }
 
-        // 5. Dynamic Crosshair + Hitmarker + Headshot Badge + Reload Bar
-        let spread_px = match game.loadout.active {
-            WeaponKind::M4a1 | WeaponKind::Acr => lerp(14.0, 3.0, game.ads_blend) + game.recoil_kick * 36.0 + game.move_spread * 10.0 * (1.0 - game.ads_blend),
-            WeaponKind::Shotgun => lerp(28.0, 14.0, game.ads_blend) + game.recoil_kick * 38.0,
-            WeaponKind::Rpg => lerp(20.0, 8.0, game.ads_blend),
-        };
-        let tick_len = 8.5;
-        let thick = 2.2;
-        let ch_col = [0.92, 0.96, 0.88, lerp(0.86, 0.95, game.ads_blend)];
-        push_rect(&mut self.verts_2d, cx - spread_px - tick_len, cy - thick * 0.5, tick_len, thick, ch_col);
-        push_rect(&mut self.verts_2d, cx + spread_px, cy - thick * 0.5, tick_len, thick, ch_col);
-        push_rect(&mut self.verts_2d, cx - thick * 0.5, cy - spread_px - tick_len, thick, tick_len, ch_col);
-        push_rect(&mut self.verts_2d, cx - thick * 0.5, cy + spread_px, thick, tick_len, ch_col);
-        if game.ads_blend > 0.45 {
-            push_rect(&mut self.verts_2d, cx - 2.0, cy - 2.0, 4.0, 4.0, [1.0, 0.25, 0.20, 0.96]);
+        // 5. Dynamic Hip Crosshair + Per-Weapon ADS Sights + Hitmarker + Reload Bar
+        let ads_t = clamp(game.ads_blend, 0.0, 1.0);
+        // Global ADS rule: the default 4-line hip crosshair fades completely
+        // out before the sight picture settles, so it never overlaps any optic.
+        let hip_alpha = clamp(1.0 - ads_t * 2.5, 0.0, 1.0);
+        if hip_alpha > 0.01 {
+            let spread_px = match game.loadout.active {
+                WeaponKind::M4a1 | WeaponKind::Acr => lerp(14.0, 3.0, game.ads_blend) + game.recoil_kick * 36.0 + game.move_spread * 10.0 * (1.0 - game.ads_blend),
+                WeaponKind::Shotgun => lerp(28.0, 14.0, game.ads_blend) + game.recoil_kick * 38.0,
+                WeaponKind::Rpg => lerp(20.0, 8.0, game.ads_blend),
+            };
+            let tick_len = 8.5;
+            let thick = 2.2;
+            let ch_col = [0.92, 0.96, 0.88, 0.86 * hip_alpha];
+            push_rect(&mut self.verts_2d, cx - spread_px - tick_len, cy - thick * 0.5, tick_len, thick, ch_col);
+            push_rect(&mut self.verts_2d, cx + spread_px, cy - thick * 0.5, tick_len, thick, ch_col);
+            push_rect(&mut self.verts_2d, cx - thick * 0.5, cy - spread_px - tick_len, thick, tick_len, ch_col);
+            push_rect(&mut self.verts_2d, cx - thick * 0.5, cy + spread_px, thick, tick_len, ch_col);
+        }
+        if ads_t > 0.35 {
+            let a = clamp((ads_t - 0.35) / 0.25, 0.0, 1.0);
+            match game.loadout.active {
+                WeaponKind::M4a1 => {
+                    // M4A1 holographic sight: only the crisp red dot inside the
+                    // 3D optic frame (no white crosshair behind or around it).
+                    let dot_r = (u * 0.028).clamp(1.6, 3.2);
+                    push_disc_2d(&mut self.verts_2d, cx, cy, dot_r * 2.5, 12, [1.0, 0.20, 0.14, 0.16 * a]);
+                    push_disc_2d(&mut self.verts_2d, cx, cy, dot_r, 12, [1.0, 0.20, 0.14, 0.98 * a]);
+                    push_disc_2d(&mut self.verts_2d, cx, cy, dot_r * 0.42, 10, [1.0, 0.86, 0.78, 0.96 * a]);
+                }
+                WeaponKind::Acr => {
+                    // ACR 6.8 clean circular aperture (PUBG-style): dark ring
+                    // sized to the projected 3D optic hood so it sits inside
+                    // the frame like a diopter insert, lower front post with
+                    // its tip on the aim point, and a centre red dot.
+                    let sight_r = (r.h * 0.030).clamp(16.0, 64.0);
+                    let ring_t = (r.h * 0.0042).clamp(1.6, 6.0);
+                    push_ring_2d(&mut self.verts_2d, cx, cy, sight_r, ring_t, 28, [0.045, 0.052, 0.055, 0.94 * a]);
+                    push_ring_2d(&mut self.verts_2d, cx, cy, sight_r - ring_t * 0.48, (ring_t * 0.22).max(1.0), 28, [0.62, 0.68, 0.62, 0.48 * a]);
+                    let post_w = (ring_t * 0.62).max(2.0);
+                    push_rect(&mut self.verts_2d, cx - post_w * 0.5, cy, post_w, sight_r * 0.78, [0.035, 0.042, 0.045, 0.96 * a]);
+                    let dot_r = (r.h * 0.0021).clamp(1.5, 3.0);
+                    push_disc_2d(&mut self.verts_2d, cx, cy, dot_r * 1.9, 12, [1.0, 0.22, 0.16, 0.26 * a]);
+                    push_disc_2d(&mut self.verts_2d, cx, cy, dot_r, 12, [1.0, 0.20, 0.14, 0.98 * a]);
+                }
+                WeaponKind::Shotgun => {
+                    // M870 keeps its existing viewmodel alignment: the physical
+                    // brass bead on the barrel is the only ADS reference and
+                    // nothing else is drawn (no default crosshair, no dot).
+                }
+                WeaponKind::Rpg => {
+                    // RPG-7: the U-notch cutout and aiming post come from the
+                    // 3D viewmodel geometry; only a small amber dot marks the
+                    // aim point on the post so it reads on dark walls.
+                    let dot_r = (r.h * 0.0021).clamp(1.3, 2.8);
+                    push_disc_2d(&mut self.verts_2d, cx, cy, dot_r * 1.8, 10, [1.0, 0.72, 0.24, 0.22 * a]);
+                    push_disc_2d(&mut self.verts_2d, cx, cy, dot_r, 10, [1.0, 0.80, 0.30, 0.96 * a]);
+                }
+            }
         }
         if game.hitmarker_timer > 0.0 {
             let a = (game.hitmarker_timer / 0.22).clamp(0.0, 1.0);
@@ -1553,6 +1597,32 @@ impl Renderer {
             push_rect(&mut self.verts_2d, rect.x, rect.y, rect.w, rect.h, [0.82, 0.58, 0.14, 0.86]);
             push_rect_outline(&mut self.verts_2d, rect, 2.5, [1.0, 0.94, 0.65, 1.0]);
             push_text_centered(&mut self.verts_2d, prompt, rect.cx(), rect.cy() - 3.5 * ts * 0.72, ts * 0.72, [0.06, 0.06, 0.06, 1.0]);
+        }
+
+        // 9b. Hold/stay progress bars: Gather Intel (5.5s) and Extraction (4.0s).
+        // Only shown while inside the interaction radius — leaving the radius
+        // resets the timer, so the panel disappears at the same moment.
+        match game.mission.state {
+            MissionState::IntelAvailable if game.mission.can_interact_intel(game.player_pos) => {
+                let p = clamp(game.mission.intel_progress, 0.0, 1.0);
+                let remaining = ((1.0 - p) * crate::mission::INTEL_GATHER_SECS).max(0.0);
+                let label = format!(
+                    "GATHERING INTEL... {}%  {:.1}s",
+                    (p * 100.0).round() as i32,
+                    remaining
+                );
+                push_progress_panel(&mut self.verts_2d, cx, r.h * 0.745, u, &label, p, [0.96, 0.78, 0.24]);
+            }
+            MissionState::ExtractionActive
+                if game.player_pos.xz_dist(game.mission.extraction_pos)
+                    <= crate::mission::EXTRACTION_RADIUS =>
+            {
+                let p = clamp(game.mission.extraction_progress, 0.0, 1.0);
+                let remaining = ((1.0 - p) * crate::mission::EXTRACTION_HOLD_SECS).max(0.0);
+                let label = format!("EXTRACTING... {:.1}s", remaining);
+                push_progress_panel(&mut self.verts_2d, cx, r.h * 0.745, u, &label, p, [0.36, 0.92, 0.48]);
+            }
+            _ => {}
         }
 
         // 10. Killfeed (top-right below Pause)
@@ -1833,10 +1903,12 @@ impl Renderer {
         let cx = m.w * 0.5;
         let ts = (m.u * 0.044).clamp(2.0, 3.6);
         push_rect(&mut self.verts_2d, 0.0, 0.0, m.w, m.h, [0.04, 0.06, 0.07, 0.88]);
+        push_rect(&mut self.verts_2d, cx - (m.w * 0.26).clamp(180.0, 360.0), m.h * 0.285, (m.w * 0.52).clamp(360.0, 720.0), 2.5, [0.96, 0.80, 0.30, 0.75]);
         push_text_centered(&mut self.verts_2d, "CREDITS", cx, m.h * 0.18, ts * 1.4, [0.96, 0.80, 0.30, 1.0]);
-        push_text_centered(&mut self.verts_2d, "@DUMXIB", cx, m.h * 0.38, ts * 1.7, [0.98, 0.98, 0.94, 1.0]);
-        push_text_centered(&mut self.verts_2d, "MW3RUST V2.0.0 - OPERATION BROKEN IRON", cx, m.h * 0.52, ts * 0.68, [0.72, 0.92, 0.74, 0.95]);
-        push_text_centered(&mut self.verts_2d, "CUSTOM PURE-RUST ENGINE + OPENGL ES + OPENSL ES", cx, m.h * 0.60, ts * 0.56, [0.82, 0.86, 0.82, 0.88]);
+        push_text_centered(&mut self.verts_2d, "INSTAGRAM: @dumxib", cx, m.h * 0.38, ts * 1.0, [0.98, 0.98, 0.94, 1.0]);
+        push_text_centered(&mut self.verts_2d, "GITHUB: uknwme5", cx, m.h * 0.46, ts * 1.0, [0.72, 0.92, 0.76, 1.0]);
+        push_text_centered(&mut self.verts_2d, "MW3RUST V2.0.0 - OPERATION BROKEN IRON", cx, m.h * 0.61, ts * 0.68, [0.72, 0.92, 0.74, 0.95]);
+        push_text_centered(&mut self.verts_2d, "CUSTOM PURE-RUST ENGINE + OPENGL ES + OPENSL ES", cx, m.h * 0.68, ts * 0.56, [0.82, 0.86, 0.82, 0.88]);
         push_menu_btn(&mut self.verts_2d, m.back_btn, "BACK", ts * 0.82, true);
     }
 }
@@ -2427,6 +2499,35 @@ fn draw_inline_bar(out: &mut Vec<Vert2D>, r: Rect, label: &str, norm: f32, ts: f
     push_rect(out, r.x, r.y, r.w * clamp(norm, 0.0, 1.0), r.h, [0.94, 0.74, 0.24, 0.85]);
     push_rect_outline(out, r, 1.5, [0.76, 0.80, 0.80, 0.72]);
     push_text_centered(out, &format!("{} {:.0}%", label, norm * 100.0), r.cx(), r.cy() - 3.5 * ts, ts, [0.98, 0.98, 0.94, 1.0]);
+}
+
+fn push_progress_panel(
+    out: &mut Vec<Vert2D>,
+    cx: f32,
+    y: f32,
+    u: f32,
+    label: &str,
+    pct: f32,
+    accent: [f32; 3],
+) {
+    let p = clamp(pct, 0.0, 1.0);
+    let fs = (u * 0.030).clamp(1.7, 2.8);
+    let bh = u * 0.78;
+    let bw = (text_width(label, fs) + 44.0).max(u * 3.4).min(u * 7.6);
+    let x = cx - bw * 0.5;
+    push_rect(out, x, y, bw, bh, [0.045, 0.060, 0.070, 0.80]);
+    push_rect_outline(out, Rect::new(x, y, bw, bh), 2.0, [0.82, 0.86, 0.82, 0.68]);
+    push_rect(out, x, y, 4.0, bh, [accent[0], accent[1], accent[2], 0.96]);
+    push_text_centered(out, label, cx, y + u * 0.10, fs, [0.96, 0.98, 0.94, 1.0]);
+    let bx = x + 14.0;
+    let by = y + u * 0.50;
+    let bwid = (bw - 28.0).max(20.0);
+    let bhei = u * 0.13;
+    push_rect(out, bx, by, bwid, bhei, [0.14, 0.16, 0.16, 0.92]);
+    if p > 0.0 {
+        push_rect(out, bx, by, (bwid * p).max(2.0), bhei, [accent[0], accent[1], accent[2], 0.98]);
+    }
+    push_rect_outline(out, Rect::new(bx, by, bwid, bhei), 1.2, [0.72, 0.78, 0.74, 0.65]);
 }
 
 fn push_rect(out: &mut Vec<Vert2D>, x: f32, y: f32, w: f32, h: f32, col: [f32; 4]) {

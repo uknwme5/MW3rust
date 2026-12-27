@@ -14,6 +14,10 @@ pub const BREACH_INTERACT_RADIUS: f32 = 4.2;
 pub const INTEL_INTERACT_RADIUS: f32 = 3.2;
 pub const EXTRACTION_RADIUS: f32 = 4.6;
 pub const BREACH_TIME_SCALE: f32 = 0.35;
+/// Time the player must stay in range of the terminal to gather intel.
+pub const INTEL_GATHER_SECS: f32 = 5.5;
+/// Time the player must hold the extraction zone before exfiltration completes.
+pub const EXTRACTION_HOLD_SECS: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -183,7 +187,10 @@ pub struct MissionController {
     pub radio: Option<RadioMessage>,
     pub breach_timer: f32,
     pub breach_exploded: bool,
+    /// Normalised 0..1 progress for the hold-to-gather intel timer.
     pub intel_progress: f32,
+    /// Normalised 0..1 progress for the hold/stay extraction timer.
+    pub extraction_progress: f32,
     pub insertion_timer: f32,
     pub zone1_spawned: bool,
     pub zone2_spawned: bool,
@@ -228,6 +235,7 @@ impl MissionController {
             breach_timer: 0.0,
             breach_exploded: false,
             intel_progress: 0.0,
+            extraction_progress: 0.0,
             insertion_timer: 0.0,
             zone1_spawned: false,
             zone2_spawned: false,
@@ -321,6 +329,8 @@ impl MissionController {
             let _ = self.try_transition(MissionState::InteriorClear);
             let _ = self.try_transition(MissionState::IntelAvailable);
             let _ = self.try_transition(MissionState::IntelSecured);
+            self.intel_progress = 1.0;
+            self.extraction_progress = 0.0;
             let _ = self.try_transition(MissionState::ExtractionActive);
             self.current_zone = 4;
             self.zone_banner_timer = 3.0;
@@ -384,9 +394,23 @@ impl MissionController {
         if self.can_interact_breach(player_pos) {
             Some("PLANT BREACH CHARGE")
         } else if self.can_interact_intel(player_pos) {
-            Some("SECURE INTEL")
+            if self.intel_progress > 0.0 {
+                Some("GATHERING INTEL...")
+            } else {
+                Some("GATHER INTEL")
+            }
         } else {
             None
+        }
+    }
+
+    /// Emit the Zone 3 interior squad exactly once. Used by both the
+    /// interact-planted breach and the explosive door-destruction path so
+    /// the continuous campaign can never enter InteriorClear spawnless.
+    fn ensure_zone3_spawned(&mut self, out: &mut Vec<MissionEvent>) {
+        if !self.zone3_spawned {
+            self.zone3_spawned = true;
+            out.push(MissionEvent::SpawnZoneEnemies(3));
         }
     }
 
@@ -396,8 +420,11 @@ impl MissionController {
             self.start_breach(out);
             self.breach_exploded = true;
             self.breach_timer = 0.75; // brief dramatic slow-mo entry
+            self.ensure_zone3_spawned(out);
         } else if self.state == MissionState::BreachSequence {
             self.breach_exploded = true;
+            self.breach_timer = self.breach_timer.min(0.75);
+            self.ensure_zone3_spawned(out);
         }
     }
 
@@ -510,13 +537,15 @@ impl MissionController {
                 if !self.breach_exploded && self.breach_timer <= 1.25 {
                     self.breach_exploded = true;
                     out.push(MissionEvent::TriggerBreachExplosion);
-                    if !self.zone3_spawned {
-                        self.zone3_spawned = true;
-                        out.push(MissionEvent::SpawnZoneEnemies(3));
-                    }
+                }
+                if self.breach_exploded {
+                    self.ensure_zone3_spawned(out);
                 }
                 if self.breach_timer <= 0.0 {
                     self.time_scale = 1.0;
+                    // Safety net: even if the wall was destroyed externally or
+                    // timing was skipped, Zone 3 always has its interior squad.
+                    self.ensure_zone3_spawned(out);
                     if self.try_transition(MissionState::InteriorClear) {
                         self.push_radio(
                             "OVERLORD",
@@ -528,8 +557,11 @@ impl MissionController {
                 }
             }
             MissionState::InteriorClear => {
-                if self.zone3_spawned && zone3_alive == 0 {
+                if !self.zone3_spawned {
+                    self.ensure_zone3_spawned(out);
+                } else if zone3_alive == 0 {
                     if self.try_transition(MissionState::IntelAvailable) {
+                        self.intel_progress = 0.0;
                         self.push_radio(
                             "OVERLORD",
                             "Rooms secure. Download the intelligence from the terminal.",
@@ -540,18 +572,27 @@ impl MissionController {
                 }
             }
             MissionState::IntelAvailable => {
-                if interact_pressed && self.can_interact_intel(player_pos) {
-                    self.intel_progress = 1.0;
-                    if self.try_transition(MissionState::IntelSecured) {
-                        self.push_radio(
-                            "OVERLORD",
-                            "Intel secured. Push out the back exit to extraction!",
-                            5.0,
-                            out,
-                        );
-                        self.checkpoint_toast_timer = 2.6;
-                        out.push(MissionEvent::CheckpointSaved(4));
+                // Gather Intel hold/stay timer: tap/stand at the terminal, then
+                // remain inside the interaction radius until the 5.5s bar fills.
+                // Leaving the radius cancels and resets the download.
+                let _ = interact_pressed;
+                if self.can_interact_intel(player_pos) {
+                    self.intel_progress = (self.intel_progress + real_dt / INTEL_GATHER_SECS).clamp(0.0, 1.0);
+                    if self.intel_progress >= 1.0 {
+                        self.intel_progress = 1.0;
+                        if self.try_transition(MissionState::IntelSecured) {
+                            self.push_radio(
+                                "OVERLORD",
+                                "Intel secured. Push out the back exit to extraction!",
+                                5.0,
+                                out,
+                            );
+                            self.checkpoint_toast_timer = 2.6;
+                            out.push(MissionEvent::CheckpointSaved(4));
+                        }
                     }
+                } else {
+                    self.intel_progress = 0.0;
                 }
             }
             MissionState::IntelSecured => {
@@ -559,6 +600,7 @@ impl MissionController {
                     if self.try_transition(MissionState::ExtractionActive) {
                         self.current_zone = 4;
                         self.zone_banner_timer = 3.0;
+                        self.extraction_progress = 0.0;
                         out.push(MissionEvent::ZoneBanner(4));
                         self.push_radio(
                             "OVERLORD",
@@ -574,17 +616,23 @@ impl MissionController {
                 }
             }
             MissionState::ExtractionActive => {
+                // Extraction hold/stay timer: remain on the flare for 4.0s.
                 if player_pos.xz_dist(self.extraction_pos) <= EXTRACTION_RADIUS {
-                    if self.try_transition(MissionState::MissionComplete) {
-                        self.time_scale = 1.0;
-                        self.push_radio(
-                            "OVERLORD",
-                            "Vanguard extracted. Outstanding work.",
-                            4.0,
-                            out,
-                        );
-                        out.push(MissionEvent::MissionCompleted);
+                    self.extraction_progress = (self.extraction_progress + real_dt / EXTRACTION_HOLD_SECS).clamp(0.0, 1.0);
+                    if self.extraction_progress >= 1.0 {
+                        if self.try_transition(MissionState::MissionComplete) {
+                            self.time_scale = 1.0;
+                            self.push_radio(
+                                "OVERLORD",
+                                "Vanguard extracted. Outstanding work.",
+                                4.0,
+                                out,
+                            );
+                            out.push(MissionEvent::MissionCompleted);
+                        }
                     }
+                } else {
+                    self.extraction_progress = 0.0;
                 }
             }
         }

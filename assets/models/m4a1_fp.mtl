@@ -6,9 +6,16 @@ Ns 24.0
 map_Kd soldier_albedo.png
 map_Bump soldier_normal.png
 
+newmtl coyote
+Kd 0.4500 0.3900 0.3000
+Ks 0.0300 0.0300 0.0300
+Ns 24.0
+map_Kd soldier_albedo.png
+map_Bump soldier_normal.png
+
 newmtl vest
-Kd 0.4400 0.3800 0.2700
-Ks 0.0400 0.0400 0.0400
+Kd 0.2800 0.3000 0.3200
+Ks 0.0500 0.0500 0.0500
 Ns 24.0
 map_Kd soldier_albedo.png
 map_Bump soldier_normal.png

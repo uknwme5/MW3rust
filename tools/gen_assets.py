@@ -224,9 +224,11 @@ class Mesh:
 # name -> (Kd diffuse, Ks specular, albedo file, normal file)
 MATERIALS: dict[str, tuple[tuple[float, float, float], tuple[float, float, float], str, str]] = {
     # Enemy cloth/armour uses a neutral woven albedo so Kd controls the palette:
-    # warm olive fatigues, khaki plate carrier, dark ranger helmet, natural skin.
+    # olive drab fatigues, muted coyote tan pouches, slate/charcoal plate
+    # carrier, ranger green helmet, dark boots/gloves, natural skin.
     "uniform":   ((0.32, 0.36, 0.25), (0.02, 0.02, 0.02), "soldier_albedo.png", "soldier_normal.png"),
-    "vest":      ((0.44, 0.38, 0.27), (0.04, 0.04, 0.04), "soldier_albedo.png", "soldier_normal.png"),
+    "coyote":    ((0.45, 0.39, 0.30), (0.03, 0.03, 0.03), "soldier_albedo.png", "soldier_normal.png"),
+    "vest":      ((0.28, 0.30, 0.32), (0.05, 0.05, 0.05), "soldier_albedo.png", "soldier_normal.png"),
     "helmet":    ((0.26, 0.30, 0.23), (0.10, 0.10, 0.10), "soldier_albedo.png", "soldier_normal.png"),
     "skin":      ((0.72, 0.54, 0.42), (0.01, 0.01, 0.01), "soldier_albedo.png", "soldier_normal.png"),
     "leather":   ((0.22, 0.18, 0.14), (0.05, 0.05, 0.05), "soldier_albedo.png", "soldier_normal.png"),
@@ -342,8 +344,8 @@ def build_soldier() -> Mesh:
         m.sphere((hx, 0.50, -0.055), (0.085, 0.085, 0.045), "leather", 6, 10)
         # Thigh
         m.cylinder((hx, 0.50, 0.01), (sx * 0.12, 0.90, 0.015), 0.090, 0.105, 12, "uniform")
-        # Cargo pocket
-        m.box((hx + sx * 0.075, 0.70, 0.015), (0.05, 0.13, 0.12), "vest")
+        # Cargo pocket (muted coyote tan accent on the olive drab fatigues)
+        m.box((hx + sx * 0.075, 0.70, 0.015), (0.05, 0.13, 0.12), "coyote")
         # Belt strap
         m.box((hx, 0.92, 0.01), (0.17, 0.055, 0.17), "leather")
 
@@ -353,9 +355,9 @@ def build_soldier() -> Mesh:
     # Plate carrier with front & rear ballistic plates
     m.box((0.0, 1.24, -0.095), (0.36, 0.42, 0.09), "vest")
     m.box((0.0, 1.24, 0.105), (0.36, 0.40, 0.08), "vest")
-    # MOLLE magazine pouches (3 front, 2 side)
+    # MOLLE magazine pouches (3 front coyote, 3 upper slate to layer the carrier)
     for i in (-1, 0, 1):
-        m.box((i * 0.095, 1.14, -0.155), (0.075, 0.15, 0.055), "uniform")
+        m.box((i * 0.095, 1.14, -0.155), (0.075, 0.15, 0.055), "coyote")
         m.box((i * 0.095, 1.30, -0.155), (0.070, 0.085, 0.05), "vest")
     # Radio + antenna on left chest
     m.box((-0.17, 1.28, -0.14), (0.06, 0.12, 0.05), "leather")
@@ -501,7 +503,8 @@ def build_acr() -> Mesh:
     m.box((0, 0.025, 0.25), (0.048, 0.030, 0.12), "tan_poly")
     m.box((0, -0.065, 0.25), (0.048, 0.030, 0.12), "tan_poly")
     m.box((0, -0.02, 0.30), (0.050, 0.115, 0.028), "tan_poly")
-    # Armored reflex optic: open hood with tinted side/top plates
+    # Armored reflex optic: open hood with tinted side/top plates (the HUD
+    # reticle draws the clean circular aperture ring + post + red dot inside).
     m.box((0, 0.062, -0.07), (0.056, 0.014, 0.105), "gunmetal")
     for sx in (-1.0, 1.0):
         m.box((sx * 0.028, 0.096, -0.07), (0.008, 0.062, 0.086), "optic")
@@ -549,9 +552,13 @@ def build_rpg() -> Mesh:
     m.cylinder((0, 0.0, -0.34), (0, 0.0, 0.10), 0.052, 0.052, 14, "wood")
     for i in range(6):
         m.cylinder((0, 0.0, -0.30 + i * 0.068), (0, 0.0, -0.29 + i * 0.068), 0.054, 0.054, 14, "gunmetal")
-    # Front sight post & rear iron sight
+    # Front sight post (blade tip marks the aim point in ADS)
     m.box((0, 0.095, -0.55), (0.010, 0.105, 0.014), "gunmetal")
-    m.box((0, 0.075, 0.22), (0.030, 0.070, 0.016), "gunmetal")
+    # Rear sight: open-top U-notch cutout — protective ears flank the post
+    # line left/right and the bridge sits below, forming the sight aperture.
+    for sx in (-1.0, 1.0):
+        m.box((sx * 0.017, 0.075, 0.22), (0.012, 0.040, 0.016), "gunmetal")
+    m.box((0, 0.051, 0.22), (0.046, 0.013, 0.018), "gunmetal")
     # Pistol grip & trigger assembly
     m.box((0, -0.105, -0.05), (0.040, 0.115, 0.050), "polymer", rot=(-0.2, 0, 0))
     m.box((0, -0.075, 0.02), (0.022, 0.012, 0.055), "gunmetal")

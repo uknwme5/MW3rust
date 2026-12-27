@@ -269,10 +269,13 @@ pub fn push_soldier(out: &mut Vec<Vert3D>, bot: &Bot, high_detail: bool) {
         .mul(Mat4::rotate_x(tilt));
 
     let hit = bot.hit_flash > 0.0;
+    // Realistic military palette: olive drab fatigues, slate/charcoal plate
+    // carrier, muted coyote tan pouches, ranger green helmet, natural skin.
     let uniform = if hit { [0.95, 0.78, 0.70, 1.0] } else { [0.24, 0.27, 0.22, 1.0] };
     let uniform_dk = if hit { [0.85, 0.65, 0.58, 1.0] } else { [0.17, 0.19, 0.16, 1.0] };
-    let vest = if hit { [0.92, 0.50, 0.42, 1.0] } else { [0.16, 0.16, 0.15, 1.0] };
-    let helmet = if hit { [0.95, 0.72, 0.62, 1.0] } else { [0.25, 0.28, 0.22, 1.0] };
+    let vest = if hit { [0.92, 0.50, 0.42, 1.0] } else { [0.24, 0.26, 0.28, 1.0] };
+    let coyote = if hit { [0.94, 0.62, 0.45, 1.0] } else { [0.42, 0.36, 0.27, 1.0] };
+    let helmet = if hit { [0.95, 0.72, 0.62, 1.0] } else { [0.25, 0.29, 0.22, 1.0] };
     let goggle = [0.12, 0.14, 0.16, 1.0];
     let visor_trim = [0.84, 0.28, 0.20, 1.0];
     let skin = [0.64, 0.48, 0.36, 1.0];
@@ -310,9 +313,9 @@ pub fn push_soldier(out: &mut Vec<Vert3D>, bot: &Bot, high_detail: bool) {
     push_cylinder_y(out, torso, Vec3::new(0.0, 0.26, 0.0), 0.165, 0.205, 0.42, segs, uniform);
     // Tactical plate carrier vest + mag pouches + back pack
     push_box_xform(out, torso, Vec3::new(0.0, 0.26, 0.0), Vec3::new(0.36, 0.36, 0.25), vest);
-    push_box_xform(out, torso, Vec3::new(-0.08, 0.17, -0.14), Vec3::new(0.07, 0.11, 0.04), uniform_dk);
-    push_box_xform(out, torso, Vec3::new(0.0, 0.17, -0.14), Vec3::new(0.07, 0.11, 0.04), uniform_dk);
-    push_box_xform(out, torso, Vec3::new(0.08, 0.17, -0.14), Vec3::new(0.07, 0.11, 0.04), uniform_dk);
+    push_box_xform(out, torso, Vec3::new(-0.08, 0.17, -0.14), Vec3::new(0.07, 0.11, 0.04), coyote);
+    push_box_xform(out, torso, Vec3::new(0.0, 0.17, -0.14), Vec3::new(0.07, 0.11, 0.04), coyote);
+    push_box_xform(out, torso, Vec3::new(0.08, 0.17, -0.14), Vec3::new(0.07, 0.11, 0.04), coyote);
     push_box_xform(out, torso, Vec3::new(0.0, 0.27, 0.16), Vec3::new(0.24, 0.28, 0.10), uniform_dk);
 
     // Shoulder pads (smooth rounded armor)
@@ -458,7 +461,7 @@ pub fn push_viewmodel(
             push_cylinder_z(out, m, Vec3::new(0.0, 0.012, -0.47), 0.013, 0.012, 0.22, 8, gunmetal);
             push_cylinder_z(out, m, Vec3::new(0.0, 0.012, -0.58), 0.018, 0.016, 0.06, 8, dark);
             push_box_xform(out, m, Vec3::new(0.0, -0.12 - mag_drop, -0.06), Vec3::new(0.038, 0.145, 0.072), fde);
-            // Low-profile armored red-dot optic
+            // Low-profile armored red-dot optic (HUD draws the aperture ring)
             push_cylinder_z(out, m, Vec3::new(0.0, 0.092, 0.01), 0.026, 0.026, 0.095, 10, dark);
             push_box_xform(out, m, Vec3::new(0.0, 0.092, -0.035), Vec3::new(0.006, 0.006, 0.006), [0.32, 1.0, 0.44, 1.0]);
             push_box_xform(out, m, Vec3::new(0.0, -0.06, -0.28), Vec3::new(0.032, 0.088, 0.044), dark);
@@ -478,7 +481,13 @@ pub fn push_viewmodel(
             push_cylinder_z(out, m, Vec3::new(0.0, 0.0, -0.02), 0.056, 0.056, 0.24, 12, wood);
             push_cylinder_z(out, m, Vec3::new(0.0, 0.0, 0.29), 0.062, 0.046, 0.10, 10, dark);
             push_box_xform(out, m, Vec3::new(0.0, -0.088, -0.16), Vec3::new(0.040, 0.12, 0.050), wood);
-            push_box_xform(out, m, Vec3::new(-0.04, 0.086, -0.36), Vec3::new(0.012, 0.068, 0.018), dark);
+            // Front sight post (blade centred on the crosshair in ADS)
+            push_box_xform(out, m, Vec3::new(-0.04, 0.115, -0.42), Vec3::new(0.010, 0.105, 0.018), dark);
+            // Rear sight: open-top U-notch cutout — protective ears flank the
+            // post line left/right and the bridge sits below, forming the notch.
+            push_box_xform(out, m, Vec3::new(-0.057, 0.072, 0.18), Vec3::new(0.012, 0.040, 0.018), dark);
+            push_box_xform(out, m, Vec3::new(-0.023, 0.072, 0.18), Vec3::new(0.012, 0.040, 0.018), dark);
+            push_box_xform(out, m, Vec3::new(-0.04, 0.052, 0.18), Vec3::new(0.046, 0.013, 0.018), dark);
             if mag_count > 0 {
                 push_cylinder_z(out, m, Vec3::new(0.0, 0.0, -0.52), 0.045, 0.068, 0.16, 10, olive);
                 push_cylinder_z(out, m, Vec3::new(0.0, 0.0, -0.64), 0.068, 0.020, 0.12, 10, [0.88, 0.56, 0.16, 1.0]);

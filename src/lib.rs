@@ -268,17 +268,25 @@ mod tests {
         mc.update(0.1, Vec3::new(0.0, 0.0, -10.0), false, 0, 0, 0, &mut ev);
         assert_eq!(mc.state, MissionState::IntelAvailable);
 
-        // Interact with Intel terminal
-        mc.update(0.1, mc.intel_pos, true, 0, 0, 0, &mut ev);
-        assert_eq!(mc.state, MissionState::IntelSecured);
+        // Gather Intel hold timer: stand at terminal until 5.5s bar fills
+        let mut intel_dt = 0.0;
+        while mc.state == MissionState::IntelAvailable && intel_dt < 10.0 {
+            mc.update(0.1, mc.intel_pos, true, 0, 0, 0, &mut ev);
+            intel_dt += 0.1;
+        }
+        assert_eq!(mc.state, MissionState::IntelSecured, "intel gather timer must complete");
 
         // Exit safehouse north door -> Extraction active
         mc.update(0.1, Vec3::new(0.0, 0.0, -24.0), false, 0, 0, 0, &mut ev);
         assert_eq!(mc.state, MissionState::ExtractionActive);
 
-        // Reach green flare -> MissionComplete!
-        mc.update(0.1, mc.extraction_pos, false, 0, 0, 0, &mut ev);
-        assert_eq!(mc.state, MissionState::MissionComplete);
+        // Extraction hold timer: stay on flare until 4.0s countdown completes
+        let mut extraction_dt = 0.0;
+        while mc.state == MissionState::ExtractionActive && extraction_dt < 10.0 {
+            mc.update(0.1, mc.extraction_pos, false, 0, 0, 0, &mut ev);
+            extraction_dt += 0.1;
+        }
+        assert_eq!(mc.state, MissionState::MissionComplete, "extraction timer must complete");
     }
 
     #[test]
@@ -622,6 +630,45 @@ map_Bump fabric_normal.png
             game.alive_in_zone(3) > 0,
             "Zone 3 breach must spawn interior enemies"
         );
+    }
+
+    #[test]
+    fn explosive_breach_door_destruction_still_spawns_zone3() {
+        // Regression: blowing the locked door open with an RPG/frag (instead of
+        // planting the breach charge) used to skip SpawnZoneEnemies(3), which
+        // stalled CLEAR SAFEHOUSE INTERIOR forever in the continuous campaign.
+        let mut mc = MissionController::default();
+        let mut ev = Vec::new();
+        mc.start_campaign(&mut ev);
+        mc.update(2.0, Vec3::new(0.0, 0.0, 48.0), false, 4, 0, 0, &mut ev);
+        mc.update(0.1, Vec3::new(0.0, 0.0, 38.0), false, 0, 0, 0, &mut ev);
+        mc.update(0.1, Vec3::new(0.0, 0.0, 27.0), false, 0, 0, 0, &mut ev);
+        mc.update(0.1, Vec3::new(0.0, 0.0, 5.0), false, 0, 0, 0, &mut ev);
+        assert_eq!(mc.state, MissionState::BreachAvailable);
+
+        // Door destroyed directly by an explosive — no interact-planted charge.
+        ev.clear();
+        mc.on_breach_door_destroyed(&mut ev);
+        assert_eq!(mc.state, MissionState::BreachSequence);
+        assert!(
+            ev.contains(&crate::mission::MissionEvent::SpawnZoneEnemies(3)),
+            "explosive door destruction must schedule the Zone 3 squad"
+        );
+
+        // Slow-mo entry runs out -> InteriorClear, never spawnless.
+        mc.update(2.0, Vec3::new(0.0, 0.0, 0.0), false, 0, 0, 0, &mut ev);
+        assert_eq!(mc.state, MissionState::InteriorClear);
+        assert!(mc.zone3_spawned);
+
+        // Safety net: even a lost spawn event is re-emitted by InteriorClear.
+        ev.clear();
+        mc.zone3_spawned = false;
+        mc.update(0.1, Vec3::new(0.0, 0.0, -10.0), false, 0, 0, 0, &mut ev);
+        assert!(
+            ev.contains(&crate::mission::MissionEvent::SpawnZoneEnemies(3)),
+            "InteriorClear must re-emit the Zone 3 spawn if it was lost"
+        );
+        assert!(mc.zone3_spawned);
     }
 
     #[test]
